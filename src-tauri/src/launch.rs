@@ -9,20 +9,21 @@ use std::path::{Path, PathBuf};
 
 use crate::fslock;
 
-/// Always passed, before everything else. The `+convar` values are policy, not preference:
-/// keybinds stay local (a Steam Cloud sync can overwrite real bindings on launch), and the
-/// network rates are fixed at 60 because the Phoenix servers run at 60 ticks. The rates are
+/// Always passed, before everything else. The `+convar` values are policy, not preference: the
+/// network rates are fixed at 60 because the Phoenix servers run at 60 ticks. They are
 /// additionally PINNED (see `PINNED_CONVARS`): autoexec.cfg wins over command-line `+` options,
-/// so launch strips their setters from the cfg and the editor flags them. The keybinds convar is
-/// deliberately NOT pinned — an autoexec line is the one remaining way to opt back into cloud
-/// sync now that its tweak switch is gone.
-pub const BASE_OPTIONS: [&str; 10] = [
+/// so launch strips their setters from the cfg and the editor flags them.
+///
+/// Keybinds are NOT a launch option: the shim itself keeps cfg/dotakeys_personal.lst in the game
+/// folder on every Steam account (phoenix.cfg `keybinds.local`, on by default), so
+/// `+dota_keybindings_cloud_disable 1` must not be passed — it only chooses which of two write
+/// paths reaches the same file, and if the shim's hooks ever fail to install it degrades the game
+/// to Valve's half-implementation (local writes, cloud reads) instead of plain stock.
+pub const BASE_OPTIONS: [&str; 8] = [
     "-insecure",
     "-console",
     "+exec",
     "autoexec.cfg",
-    "+dota_keybindings_cloud_disable",
-    "1",
     "+cl_updaterate",
     "60",
     "+cl_cmdrate",
@@ -219,8 +220,6 @@ mod tests {
                 "-console",
                 "+exec",
                 "autoexec.cfg",
-                "+dota_keybindings_cloud_disable",
-                "1",
                 "+cl_updaterate",
                 "60",
                 "+cl_cmdrate",
