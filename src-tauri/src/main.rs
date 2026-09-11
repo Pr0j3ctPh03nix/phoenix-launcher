@@ -44,7 +44,7 @@ mod verify;
 mod views;
 
 use std::sync::Arc;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tauri_plugin_window_state::StateFlags;
 
 fn run_gui() {
@@ -52,6 +52,12 @@ fn run_gui() {
     // the outgoing process may still hold its image, so this retries in the background.
     selfupdate::cleanup_old();
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
         // remember where the window was: position + maximized (the plugin itself validates the
         // saved spot against the connected monitors and lets the OS decide if it's gone).
         // Never SIZE (every run starts at the config size unless maximized) and never VISIBLE
