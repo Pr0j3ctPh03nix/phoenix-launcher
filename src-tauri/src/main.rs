@@ -22,6 +22,7 @@ mod engine;
 mod fslock;
 mod github;
 mod install;
+mod instance;
 mod keep;
 mod launch;
 mod manifest;
@@ -48,16 +49,14 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_window_state::StateFlags;
 
 fn run_gui() {
+    let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+    if !instance::acquire(&context.config().identifier) {
+        return;
+    }
     // Collect the previous binary if a self-update just restarted us. Detached and best-effort:
     // the outgoing process may still hold its image, so this retries in the background.
     selfupdate::cleanup_old();
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.unminimize();
-                let _ = w.set_focus();
-            }
-        }))
         // remember where the window was: position + maximized (the plugin itself validates the
         // saved spot against the connected monitors and lets the OS decide if it's gone).
         // Never SIZE (every run starts at the config size unless maximized) and never VISIBLE
@@ -72,6 +71,11 @@ fn run_gui() {
         // not be what decides whether sources get resolved. The sink is installed first, so the
         // very first thing `start` does — adopting the last ranking — is already observable.
         .setup(|app| {
+            if let Some(w) = app.get_webview_window("main") {
+                if let Ok(h) = w.hwnd() {
+                    instance::tag_window(&app.config().identifier, h.0 as isize);
+                }
+            }
             let handle = app.handle().clone();
             source::on_change(move || {
                 let _ = handle.emit("sources-changed", cmd::sources::view());
@@ -116,7 +120,7 @@ fn run_gui() {
             cmd::misc::open_url,
             cmd::misc::browse_folder
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running the updater");
 }
 

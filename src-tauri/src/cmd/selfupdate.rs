@@ -1,7 +1,7 @@
 //! Launcher self-update commands. selfupdate.rs does the network work and the on-disk swap; this
 //! layer owns what the engine deliberately does not — restarting the process into the new binary.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use tauri::Emitter;
 
 use crate::cmd::AppState;
@@ -116,9 +116,7 @@ pub async fn launcher_update(
         // quiet instead of killing writes mid-chunk.
         install::cancel_warm();
 
-        release_instance_guard(&app).map_err(|e| {
-            CmdError::restart_failed(format!("releasing the single-instance guard: {e:#}"))
-        })?;
+        crate::instance::release();
 
         // The swap is done, so `exe` now names the NEW binary — Windows never let the old image's
         // path follow the rename, which is exactly what makes restarting this simple.
@@ -134,17 +132,6 @@ pub async fn launcher_update(
     })
     .await
     .map_err(CmdError::task)?
-}
-
-fn release_instance_guard(app: &tauri::AppHandle) -> Result<()> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let handle = app.clone();
-    app.run_on_main_thread(move || {
-        tauri_plugin_single_instance::destroy(&handle);
-        let _ = tx.send(());
-    })?;
-    rx.recv_timeout(std::time::Duration::from_secs(5))
-        .context("the main thread did not release the single-instance guard in time")
 }
 
 /// This build's version, and whether a self-update just restarted us into it.
