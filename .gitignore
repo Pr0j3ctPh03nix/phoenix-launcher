@@ -21,6 +21,9 @@
 # What a release attaches: the exe, its .sha256 and the seal request built from them (release.yml).
 /staging/
 
+# Local build-time secrets (PHOENIX_CLIENT_DIST_STAGING_REPO_ACCESS), read by src-tauri/build.rs.
+/.env
+
 # Bytecode from running that tooling — written whenever CI, or a local dry run, imports one of
 # those scripts from inside this tree.
 __pycache__/

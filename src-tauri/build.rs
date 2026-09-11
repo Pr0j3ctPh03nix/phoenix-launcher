@@ -42,6 +42,13 @@ mod minisig;
 /// `release-tooling` checkout's `keys/`; CI does not set it — see `keys_dir`.
 const KEYS_DIR_ENV: &str = "PHOENIX_KEYS_DIR";
 
+/// The private dist repo's read-only access, baked by `config.rs`'s `option_env!`. CI exports it;
+/// a local build reads it from `DOTENV`, forwarded only when the environment does not set it.
+const DIST_ACCESS_ENV: &str = "PHOENIX_CLIENT_DIST_STAGING_REPO_ACCESS";
+
+/// Gitignored `KEY=value` lines at the repo root. Only `DIST_ACCESS_ENV` is ever read from it.
+const DOTENV: &str = ".env";
+
 /// Where the signed mirror list to bake in is read from: a directory holding `mirrors.json` and
 /// `mirrors.json.minisig`, exactly as the registry repo publishes them.
 ///
@@ -82,6 +89,7 @@ const KEYS: [(&str, &str); 2] = [
 fn main() {
     // the reader this script shares with the binary — a change to it has to re-run the generation
     println!("cargo:rerun-if-changed=src/minisig.rs");
+    forward_dist_access();
     // before tauri's codegen: if this build is going to be refused, say so immediately rather than
     // after a round of work whose output is about to be thrown away
     let keys = generate_pinned_keys();
@@ -231,14 +239,38 @@ fn keys_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os(KEYS_DIR_ENV) {
         return PathBuf::from(dir);
     }
-    let manifest = PathBuf::from(
-        std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
-    );
-    manifest
+    repo_root().join(".tooling").join("keys")
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"))
         .parent()
         .expect("src-tauri/ has a parent — this crate does not live at a filesystem root")
-        .join(".tooling")
-        .join("keys")
+        .to_path_buf()
+}
+
+fn forward_dist_access() {
+    println!("cargo:rerun-if-env-changed={DIST_ACCESS_ENV}");
+    if std::env::var_os(DIST_ACCESS_ENV).is_some() {
+        return;
+    }
+    let dotenv = repo_root().join(DOTENV);
+    let Ok(text) = std::fs::read_to_string(&dotenv) else { return };
+    println!("cargo:rerun-if-changed={}", dotenv.display());
+    if let Some(value) = dotenv_value(&text, DIST_ACCESS_ENV) {
+        println!("cargo:rustc-env={DIST_ACCESS_ENV}={value}");
+    }
+}
+
+fn dotenv_value(text: &str, key: &str) -> Option<String> {
+    text.trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .find_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            (k.trim() == key).then(|| v.trim().trim_matches('"').to_string())
+        })
 }
 
 /// An entry's note as wrapped `//` lines. Generated or not, this file is the readable statement of
