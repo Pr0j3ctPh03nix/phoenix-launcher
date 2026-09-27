@@ -70,7 +70,7 @@ const HANDLERS = {
     launchFlags: [],
   }),
   launcher_info: () => ({ version: "1.2.1", justUpdated: false }),
-  game_dir_status: () => ({ configured: true, clientVersion: "1805" }),
+  game_dir_status: () => ({ configured: true, clientVersion: "1805", usable: true, missing: false }),
   game_running: () => false,
   check: () => {
     if (FAIL === "check") throw offline;
@@ -181,6 +181,19 @@ const HANDLERS = {
       occupied: false,
       baseOccupied: false,
       foreignEntries: 0,
+    };
+  },
+  move_target: ({ base, sub }) => {
+    const prefix = sub == null || /[\\/]$/.test(base) ? base : base + "\\";
+    return {
+      prefix,
+      path: prefix + (sub ?? ""),
+      nameError: null,
+      badBase: false,
+      issue: null,
+      defaultName: "fresh-game",
+      baseEmpty: false,
+      sameVolume: false,
     };
   },
   game_cancel: () => null,

@@ -7,6 +7,7 @@ pub mod game;
 pub mod launch;
 pub mod misc;
 pub mod notes;
+pub mod relocate;
 pub mod selfupdate;
 pub mod settings;
 pub mod sources;

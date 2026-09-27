@@ -30,7 +30,8 @@ for (const m of js.matchAll(/\bt\(\s*"([^"]+)"/g)) used.add(m[1]);
 // tabs) — not literals. The EN/RU parity check below still covers every member of each family.
 const dynamic = (k) =>
   k.startsWith("set.flag.") || k.startsWith("fstate.") || k.startsWith("gv.page.") ||
-  k.startsWith("gd.name."); // keyed by the backend's SubdirIssue code
+  k.startsWith("gd.name.") || // keyed by the backend's SubdirIssue code
+  k.startsWith("mv.issue."); // keyed by the backend's relocate::TargetIssue code
 
 const ids = new Set([...html.matchAll(/id="([^"]+)"/g)].map((m) => m[1]));
 const wanted = new Set([...js.matchAll(/\$\("([^"]+)"\)/g)].map((m) => m[1]));

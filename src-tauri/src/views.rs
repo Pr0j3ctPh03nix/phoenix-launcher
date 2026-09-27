@@ -61,7 +61,7 @@ pub struct SourceRowView {
     /// NO ADDRESS CROSSES THIS WIRE. A mirror is registered by URL and those URLs are frequently
     /// bare IPs, which are the launcher's business and not the screen's — and a field the webview
     /// holds is one `title=` away from being on it. The frontend cannot render what it was never
-    /// sent; the debug CLI's `sources` command is where addresses are still printed.
+    /// sent.
     pub name: Option<String>,
     pub active: bool,
     pub failed: bool,
@@ -325,6 +325,7 @@ pub struct GameTargetView {
     /// Why the name is unusable, as a reason code the webview words in its own language (the shell
     /// owns no strings — see main.rs). `None` = usable.
     pub name_error: Option<&'static str>,
+    pub bad_base: bool,
     /// The name to offer when the dialog opens. Shipped rather than hardcoded frontend-side so the
     /// prefill and what the backend composes cannot drift apart.
     pub default_name: String,
@@ -351,6 +352,7 @@ pub fn subdir_issue_key(i: crate::install::SubdirIssue) -> &'static str {
         S::Edge => "edge",
         S::Reserved => "reserved",
         S::TooLong => "long",
+        S::NonAscii => "ascii",
     }
 }
 
@@ -452,6 +454,7 @@ pub struct AutoexecView {
 pub struct CandidateView {
     pub path: String,
     pub client_version: Option<String>,
+    pub usable: bool,
 }
 
 #[derive(Serialize)]
@@ -463,6 +466,55 @@ pub struct GameDirStatus {
     /// From `game/dota/steam.inf`, informational only; the auto-resolved (exe-dir) case uses its
     /// presence as the first-run heuristic.
     pub client_version: Option<String>,
+    pub usable: bool,
+    pub missing: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveSourceView {
+    pub dir: String,
+    pub present: bool,
+    pub exe_inside: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveTargetView {
+    pub prefix: String,
+    pub path: Option<String>,
+    pub name_error: Option<&'static str>,
+    pub bad_base: bool,
+    pub issue: Option<&'static str>,
+    pub default_name: String,
+    pub base_empty: bool,
+    pub same_volume: bool,
+}
+
+pub fn target_issue_key(i: crate::relocate::TargetIssue) -> &'static str {
+    use crate::relocate::TargetIssue as T;
+    match i {
+        T::Here => "here",
+        T::Inside => "inside",
+        T::NotEmpty => "notEmpty",
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovePlanView {
+    pub files: u64,
+    pub bytes: u64,
+    pub same_volume: bool,
+    pub free_bytes: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveView {
+    pub dir: String,
+    pub copied: bool,
+    pub leftover: Option<String>,
 }
 
 // ---------------- command error envelope ----------------
@@ -470,7 +522,7 @@ pub struct GameDirStatus {
 /// Every command failure crosses to the webview as `{kind, message}`: `message` for display,
 /// `kind` so the UI can react (prompt for a token on "auth", tell the user to update on
 /// "tooOld", close-the-game on "gameRunning", …). Kinds: network | auth | notFound | io |
-/// tooOld | gameRunning | cancelled | restartFailed | internal.
+/// tooOld | gameRunning | badPath | cancelled | restartFailed | internal.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CmdError {
@@ -536,6 +588,9 @@ fn wire_kind(e: &anyhow::Error) -> &'static str {
         }
         if c.downcast_ref::<GameRunning>().is_some() {
             return "gameRunning";
+        }
+        if c.downcast_ref::<crate::install::UnusablePath>().is_some() {
+            return "badPath";
         }
         // the user asked for this stop — the UI closes quietly rather than painting an error
         if c.downcast_ref::<Cancelled>().is_some() {

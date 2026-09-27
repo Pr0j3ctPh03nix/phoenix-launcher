@@ -53,7 +53,7 @@ pub struct OpProgress {
     pub done: bool,
 }
 
-/// Optional progress sink; `None` = headless (CLI, tests). Must be Send + Sync: phase-1
+/// Optional progress sink; `None` = headless (tests). Must be Send + Sync: phase-1
 /// downloads run on a small worker pool and report from multiple threads at once (install
 /// serializes the actual calls internally).
 pub type Progress<'a> = Option<&'a (dyn Fn(OpProgress) + Send + Sync)>;
@@ -784,15 +784,9 @@ pub fn evaluate(settings: &Settings, tag_name: &str, manifest: &Manifest) -> Res
     })
 }
 
-/// Read-only check of ONE already-opened release: verify its manifest, evaluate it.
-///
-/// It takes the release rather than resolving one, so it composes with a walk: both callers (the
-/// debug-only CLI and the test suite) get it handed to them by whatever opened the source, and the
-/// trust gate below stays INSIDE that walk — a source whose manifest is refused fails over instead
-/// of ending the check, exactly as the GUI's `check` command does with the same two steps. Release
-/// builds compile neither caller, so the release-only dead-code silence below is accurate, and a
-/// debug build still warns if this ever becomes genuinely unused.
-#[cfg_attr(not(debug_assertions), allow(dead_code))]
+/// Read-only check of ONE already-opened release: verify its manifest, evaluate it — the same two
+/// steps the GUI's `check` command runs inside its walk.
+#[cfg(test)]
 pub fn check(settings: &Settings, dl: &dyn Downloader, release: &Release) -> Result<CheckResult> {
     let manifest = manifest_of(settings, dl, release, Payload::Mod)?;
     evaluate(settings, &release.tag_name, &manifest)

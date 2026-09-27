@@ -319,6 +319,7 @@ function renderPrimary() {
   $("btn-verify").disabled = locked;
   $("btn-yours").disabled = locked;
   $("btn-fresh").disabled = locked;
+  $("btn-move").disabled = locked;
   $("btn-uninstall").disabled = locked || !state.lastCheck?.canUninstall;
   renderLauncherUpdate();
 }
@@ -573,6 +574,7 @@ function applyCheck(v) {
 
 // Command failures arrive as {kind, message} envelopes (CmdError); tolerate bare strings too.
 function errText(e) {
+  if (e && e.kind === "badPath") return t("err.badPath");
   return (e && typeof e === "object" && "message" in e) ? e.message : String(e);
 }
 
@@ -1348,6 +1350,7 @@ async function adoptGameDir(path) {
     }
     return;
   }
+  setSetupMsg("");
   closeAutofind();
   // a different folder: whatever a verify said about the OLD one no longer describes anything
   // this UI points at — without this, "N files damaged" from folder A blocked Play in folder B
@@ -1446,10 +1449,15 @@ function renderCandidates(found) {
     const v = document.createElement("div");
     v.className = "cand-build";
     v.textContent = t("setup.build", { v: c.clientVersion || "?" });
+    if (!c.usable) {
+      v.textContent += " · " + t("af.badPath");
+      v.classList.add("bad");
+    }
     info.append(p, v);
     const use = document.createElement("button");
     use.className = "btn ghost inline";
     use.textContent = t("setup.use");
+    use.disabled = !c.usable;
     use.addEventListener("click", () => {
       if (state.afTarget === "settings") {
         $("in-game").value = c.path;
@@ -1534,6 +1542,16 @@ function fmtDuration(sec) {
 function gdStage(stage) {
   for (const s of ["gd-dest", "gd-plan", "gd-confirm", "gd-run", "gd-err"])
     $(s).classList.toggle("hidden", s !== "gd-" + stage);
+  $("gd-err-msg").className = "msg";
+}
+
+function gdNotice(title, text) {
+  $("gd-title").textContent = title;
+  $("btn-gd-retry").classList.add("hidden");
+  $("gd-modal").classList.remove("hidden");
+  gdStage("err");
+  $("gd-err-msg").className = "notice";
+  $("gd-err-msg").textContent = text;
 }
 
 function gdClose() {
@@ -1558,7 +1576,29 @@ async function startGameDownload(origin) {
     dir = await invoke("browse_folder", { title: t("dlg.pickTarget") });
   } catch (e) { /* dialog failed — stay put */ }
   if (!dir) return;
-  gdDestOpen(origin, dir);
+  gdDestOpen(origin, dir, "download");
+}
+
+async function startGameMove(origin) {
+  if (state.busy) return;
+  let src;
+  try {
+    src = await invoke("move_source");
+  } catch (e) {
+    gdNotice(t("mv.title"), errText(e));
+    $("gd-err-msg").className = "msg";
+    return;
+  }
+  if (src.exeInside || !src.present) {
+    gdNotice(t("mv.title"), t(src.exeInside ? "mv.exeInside" : "mv.noGame"));
+    return;
+  }
+  let dir = null;
+  try {
+    dir = await invoke("browse_folder", { title: t("dlg.pickMove") });
+  } catch (e) { /* dialog failed — stay put */ }
+  if (!dir) return;
+  gdDestOpen(origin, dir, "move");
 }
 
 // ---- where the game goes ----
@@ -1576,27 +1616,31 @@ const gdDest = {
   nest: true,
   path: null,    // the composed destination, AS THE BACKEND COMPOSED IT — never joined here
   seq: 0,        // one keystroke can outrun another's round trip; only the newest answer renders
+  mode: "download", // "download" | "move"
 };
+
+const gdTargetCmd = () => (gdDest.mode === "move" ? "move_target" : "game_target");
 
 // Open on the picked folder. The default name and the "is something already here" facts both come
 // from the backend, which is also what makes the opening state right in the one case that matters:
 // a folder that ALREADY holds a game opens with the subfolder switched off, because nesting inside
 // one installs a second copy a level down instead of continuing the install that is there.
-async function gdDestOpen(origin, base) {
+async function gdDestOpen(origin, base, mode) {
   gdDest.origin = origin;
   gdDest.base = base;
   gdDest.path = null;
+  gdDest.mode = mode;
   gdDest.seq++; // discard any refresh still in flight from a previous open
-  gd.mode = "install";
-  $("gd-title").textContent = t("gd.title");
+  gd.mode = mode === "move" ? "move" : "install";
+  $("gd-title").textContent = t(mode === "move" ? "mv.title" : "gd.title");
   let v;
   try {
     // sub:null first — this call is asking what the default IS, and what the picked folder holds
-    const probe = await invoke("game_target", { base, sub: null });
+    const probe = await invoke(gdTargetCmd(), { base, sub: null });
     gdDest.name = probe.defaultName;
-    gdDest.nest = !probe.baseOccupied;
+    gdDest.nest = mode === "move" ? !probe.baseEmpty : !probe.baseOccupied;
     $("gd-path-name").value = gdDest.name;
-    v = gdDest.nest ? await invoke("game_target", { base, sub: gdDest.name }) : probe;
+    v = gdDest.nest ? await invoke(gdTargetCmd(), { base, sub: gdDest.name }) : probe;
   } catch (e) {
     // A pure local read that cannot fail in a shipped build (no network, no op slot) — but if the
     // command is unreachable, say so instead of quietly downloading into the picked folder, which
@@ -1621,7 +1665,7 @@ async function gdDestRefresh() {
   const seq = ++gdDest.seq;
   let v;
   try {
-    v = await invoke("game_target", { base: gdDest.base, sub: gdDest.nest ? gdDest.name : null });
+    v = await invoke(gdTargetCmd(), { base: gdDest.base, sub: gdDest.nest ? gdDest.name : null });
   } catch (e) {
     return; // a stale line beats a half-rendered one; the next keystroke re-asks
   }
@@ -1646,7 +1690,7 @@ function gdDestRender(v) {
   // frontend join this screen is built to avoid.
   $("gd-path").title = v.path || "";
   // the refused text wears the refusal: the message below says why, the field says which characters
-  $("gd-path").classList.toggle("bad", !!v.nameError);
+  $("gd-path").classList.toggle("bad", !!v.nameError || v.badBase || !!v.issue);
   $("gd-path-name").classList.toggle("hidden", !gdDest.nest);
   $("gd-nest").classList.toggle("on", gdDest.nest);
   $("gd-nest").setAttribute("aria-checked", String(gdDest.nest));
@@ -1659,9 +1703,19 @@ function gdDestRender(v) {
   // either way.
   const lines = [];
   let bad = false;
-  if (v.nameError) {
+  if (v.badBase) {
+    lines.push(t("err.badPath"));
+    bad = true;
+  } else if (v.nameError) {
     lines.push(t("gd.name." + v.nameError, { name: gdDest.name }));
     bad = true;
+  } else if (gdDest.mode === "move") {
+    if (v.issue) {
+      lines.push(t("mv.issue." + v.issue));
+      bad = true;
+    } else if (!v.sameVolume) {
+      lines.push(t("mv.otherDrive"));
+    }
   } else if (v.occupied) {
     // there is already a game (or half of one) at the destination — the shape of the folder is
     // settled, and what matters is that this continues it
@@ -1682,7 +1736,7 @@ function gdDestRender(v) {
   // nothing to warn about: the quiet hint, unplated
   note.classList.toggle("notice", lines.length > 0);
   note.classList.toggle("err", bad);
-  const text = lines.length ? lines.join("\n") : t("gd.destNestHint");
+  const text = lines.length ? lines.join("\n") : t(gdDest.mode === "move" ? "mv.sameDrive" : "gd.destNestHint");
   const frag = inlineCode(text);
   if (frag) note.replaceChildren(frag);
   else note.textContent = text;
@@ -1760,6 +1814,45 @@ async function gdOpen(origin, dir) {
     });
   }
   $("btn-gd-go").disabled = short;
+  $("btn-gd-go").textContent = t("btn.download");
+  $("gd-pristine").hidden = false;
+  gdStage("confirm");
+}
+
+async function mvPlan(origin, dir) {
+  gd.mode = "move";
+  gd.origin = origin;
+  gd.dir = dir;
+  gdStage("plan");
+  $("gd-plan-line").textContent = t("mv.planning");
+  $("gd-plan-sub").textContent = "";
+  let plan;
+  try {
+    plan = await invoke("move_plan", { target: dir });
+  } catch (e) {
+    if ($("gd-modal").classList.contains("hidden")) return;
+    $("gd-err-msg").textContent = errText(e);
+    $("btn-gd-retry").classList.add("hidden");
+    gdStage("err");
+    return;
+  }
+  if ($("gd-modal").classList.contains("hidden")) return;
+  gd.bytes = plan.bytes;
+  $("gd-summary").textContent = [
+    t("mv.confirm", { gb: (plan.bytes / GB).toFixed(1), n: plan.files, dir }),
+    t(plan.sameVolume ? "mv.sameDrive" : "mv.otherDrive"),
+  ].join("\n");
+  const need = plan.bytes + 512 * 1024 * 1024;
+  const short = !plan.sameVolume && plan.freeBytes != null && plan.freeBytes < need;
+  $("gd-space").hidden = !short;
+  if (short) {
+    $("gd-space").textContent = t("gd.noSpace", {
+      need: (need / GB).toFixed(1), free: (plan.freeBytes / GB).toFixed(1),
+    });
+  }
+  $("btn-gd-go").disabled = short;
+  $("btn-gd-go").textContent = t("btn.moveGo");
+  $("gd-pristine").hidden = true;
   gdStage("confirm");
 }
 
@@ -1838,6 +1931,18 @@ function onGdProgress(ev) {
       // the pre-credit names an asset nothing is doing anything to yet
       if (p.phase !== "have") $("gd-line2").textContent = p.item || "";
     }
+  } else if (p.op === "move") {
+    gd.sum = p.bytesDone;
+    gd.bytes = p.bytesTotal;
+    const pct = gd.bytes ? (Math.min(gd.sum, gd.bytes) / gd.bytes) * 100 : 100;
+    $("gd-fill").style.width = pct.toFixed(1) + "%";
+    gdPace(performance.now());
+    $("gd-line1").textContent = [
+      t("mv.copying", { done: (gd.sum / GB).toFixed(2), total: (gd.bytes / GB).toFixed(2) }),
+      gd.rateText,
+      gd.etaText,
+    ].filter(Boolean).join(" · ");
+    $("gd-line2").textContent = p.item || "";
   } else if (p.op === "install") {
     // the chained shim install after a fresh download — small, so one settled bar + a line
     $("gd-fill").style.width = "100%";
@@ -1860,7 +1965,7 @@ async function gdRun() {
   gd.etaText = "";
   gd.paceAt = 0;
   $("gd-fill").style.width = "0%";
-  $("gd-line1").textContent = t("gd.starting");
+  $("gd-line1").textContent = t(gd.mode === "move" ? "mv.moving" : "gd.starting");
   $("gd-line2").textContent = "";
   if (gd.unlisten) { gd.unlisten(); gd.unlisten = null; }
   gd.unlisten = await listen("op-progress", onGdProgress);
@@ -1868,6 +1973,8 @@ async function gdRun() {
   try {
     result = gd.mode === "repair"
       ? await invoke("game_repair", { restore: gd.restore, keep: gd.keep })
+      : gd.mode === "move"
+      ? await invoke("game_move", { target: gd.dir })
       : await invoke("game_install", { target: gd.dir });
   } catch (e) {
     releaseBusy(busy);
@@ -1876,14 +1983,22 @@ async function gdRun() {
       return;
     }
     if (gd.unlisten) { gd.unlisten(); gd.unlisten = null; }
+    gdStage("err");
     $("gd-err-msg").textContent = errText(e);
     // a mid-download failure is resumable by construction — offer that instead of a dead end
-    $("btn-gd-retry").classList.remove("hidden");
-    gdStage("err");
+    $("btn-gd-retry").classList.toggle("hidden", gd.mode === "move");
     return;
   }
   releaseBusy(busy);
   gdClose();
+  if (gd.mode === "move") {
+    gdAdoptDir(gd.origin, result.dir);
+    showView("main");
+    $("view-main").classList.add("revealed");
+    doCheck();
+    if (result.leftover) gdNotice(t("mv.title"), t("mv.leftover", { dir: result.dir, old: result.leftover }));
+    return;
+  }
   if (gd.mode === "repair") {
     // Only what was actually PUT BACK clears. This used to zero unconditionally, so the two
     // commonest partial gestures unblocked Play against files nobody repaired: restoring 1 of 5
@@ -1920,18 +2035,21 @@ async function gdRun() {
   // and a damaged-verdict from some OTHER folder must not keep blocking Play against bytes that
   // were just written pristine
   state.gameDamaged = 0;
-  if (gd.origin === "settings") {
-    // keep the settings form honest — a later Save must not overwrite the new game dir with
-    // the stale input value
-    $("in-game").value = gd.dir;
-    if (state.settingsLoaded) state.settingsLoaded.game = gd.dir;
-    // the snapshot is a STRING (settingsSnapshot serializes) — re-take it, don't try to poke a
-    // field into it, or the folder we just wrote would read as an unsaved edit
-    if (state.settingsSnap !== null) state.settingsSnap = settingsSnapshot();
-  }
+  gdAdoptDir(gd.origin, gd.dir);
   showView("main");
   $("view-main").classList.add("revealed");
   doCheck();
+}
+
+function gdAdoptDir(origin, dir) {
+  if (origin !== "settings") return;
+  // keep the settings form honest — a later Save must not overwrite the new game dir with
+  // the stale input value
+  $("in-game").value = dir;
+  if (state.settingsLoaded) state.settingsLoaded.game = dir;
+  // the snapshot is a STRING (settingsSnapshot serializes) — re-take it, don't try to poke a
+  // field into it, or the folder we just wrote would read as an unsaved edit
+  if (state.settingsSnap !== null) state.settingsSnap = settingsSnapshot();
 }
 
 // ---- verify game files ----
@@ -3718,6 +3836,10 @@ $("btn-fresh").addEventListener("click", async () => {
   if (currentView() === "settings" && !(await maybeCloseSettings())) return;
   startGameDownload("settings");
 });
+$("btn-move").addEventListener("click", async () => {
+  if (currentView() === "settings" && !(await maybeCloseSettings())) return;
+  startGameMove("settings");
+});
 // Verify reports through the status line, which lives on MAIN — so leave settings first (through
 // the same unsaved-changes guard as Back) rather than running a minute-long scan the user can't
 // see. A cancelled guard means the user chose to keep editing: don't start the scan either.
@@ -3740,7 +3862,9 @@ $("gd-path-name").addEventListener("keydown", (e) => {
   $("btn-gd-dest-go").click();
 });
 $("btn-gd-dest-go").addEventListener("click", () => {
-  if (gdDest.path) gdOpen(gdDest.origin, gdDest.path);
+  if (!gdDest.path) return;
+  if (gdDest.mode === "move") mvPlan(gdDest.origin, gdDest.path);
+  else gdOpen(gdDest.origin, gdDest.path);
 });
 $("btn-gd-dest-cancel").addEventListener("click", () => gdClose());
 $("btn-gd-go").addEventListener("click", () => gdRun());
@@ -3908,7 +4032,10 @@ async function boot() {
   try {
     const gs = await invoke("game_dir_status");
     // setup only when nothing was ever chosen AND the exe isn't sitting next to a game
-    firstRun = !gs.configured && !gs.clientVersion;
+    const badPath = !gs.missing && !gs.usable && (gs.configured || !!gs.clientVersion);
+    firstRun = (!gs.configured && !gs.clientVersion) || gs.missing || badPath;
+    if (gs.missing) setSetupMsg(t("setup.missing", { dir: gs.dir }));
+    else if (badPath) setSetupMsg(t("err.badPath"));
   } catch (e) { /* resolve failed — treat as first run */ firstRun = true; }
   return firstRun;
 }

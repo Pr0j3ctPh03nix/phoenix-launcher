@@ -178,7 +178,7 @@ window.addEventListener("load", () => {
       const mode = h.split(":")[1];
       const view = { prefix: "D:\\Games\\", path: "D:\\Games\\dota2_688f", nameError: null,
         defaultName: "dota2_688f", occupied: false, baseOccupied: false, foreignEntries: 0 };
-      await gdDestOpen(null, "D:\\Games");
+      await gdDestOpen(null, "D:\\Games", "download");
       if (mode === "flat") {
         // switched off: the game's own folder and our bookkeeping land beside the user's files
         gdDest.nest = false;
@@ -206,8 +206,38 @@ window.addEventListener("load", () => {
       document.getElementById("gd-summary").textContent = h === "gd:resume"
         ? t("gd.confirmResume", { have: "3.2", gb: "7.9", disk: "14.8", dir })
         : t("gd.confirm", { gb: "7.9", disk: "14.8", n: 4635, dir });
+      document.getElementById("btn-gd-go").textContent = t("btn.download");
       document.getElementById("gd-modal").classList.remove("hidden");
       gdStage("confirm");
+    } else if (h.startsWith("move")) {
+      const mode = h.split(":")[1];
+      const view = { prefix: "D:\\Games\\", path: "D:\\Games\\fresh-game", nameError: null,
+        badBase: false, issue: null, defaultName: "fresh-game", baseEmpty: false, sameVolume: false };
+      if (mode === "confirm") {
+        document.getElementById("gd-title").textContent = t("mv.title");
+        document.getElementById("gd-summary").textContent = [
+          t("mv.confirm", { gb: "14.8", n: 4815, dir: "D:\\Games\\fresh-game" }),
+          t("mv.otherDrive"),
+        ].join("\n");
+        document.getElementById("btn-gd-go").textContent = t("btn.moveGo");
+        document.getElementById("gd-pristine").hidden = true;
+        document.getElementById("gd-modal").classList.remove("hidden");
+        gdStage("confirm");
+      } else if (mode === "run") {
+        document.getElementById("gd-title").textContent = t("mv.title");
+        document.getElementById("gd-modal").classList.remove("hidden");
+        gdStage("run");
+        gd.samples = [{ t: performance.now() - 20000, b: 2.4 * GB }];
+        gd.rateText = ""; gd.etaText = ""; gd.paceAt = 0;
+        onGdProgress({ payload: { op: "move", item: "game/dota/pak01_012.vpk", current: 40,
+          total: 4815, bytesDone: 5.1 * GB, bytesTotal: 14.8 * GB, done: false } });
+      } else if (mode === "exe") {
+        gdNotice(t("mv.title"), t("mv.exeInside"));
+      } else {
+        await gdDestOpen(null, "D:\\Games", "move");
+        if (mode === "bad") gdDestRender({ ...view, path: null, issue: "notEmpty" });
+        if (mode === "same") gdDestRender({ ...view, sameVolume: true });
+      }
     }
 
     // ?measure=1 — dump the horizontal geometry of the screen into the DOM, so

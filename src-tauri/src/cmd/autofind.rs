@@ -43,6 +43,7 @@ pub async fn autofind_start(
         Ok(found
             .into_iter()
             .map(|c| CandidateView {
+                usable: crate::install::path_usable(&c.path),
                 path: c.path.display().to_string(),
                 client_version: c.client_version,
             })

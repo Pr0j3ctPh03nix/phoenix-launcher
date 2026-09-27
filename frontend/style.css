@@ -779,6 +779,7 @@ input::placeholder { color: #4d4941; }
   padding: 0.625rem 0.75rem; border-left: 2px solid var(--terra); background: rgba(212, 119, 103, 0.07); border-radius: 0 var(--r-sm) var(--r-sm) 0;
 }
 .msg[hidden] { display: none; }
+#gd-err-msg { white-space: pre-line; overflow-wrap: anywhere; font-size: 0.78125rem; }
 
 /* ---- startup loader ---- */
 .loader {
@@ -1068,6 +1069,7 @@ input::placeholder { color: #4d4941; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .cand-build { font-size: 0.6875rem; font-weight: 600; color: var(--text-mute); margin-top: 0.1875rem; }
+.cand-build.bad { color: var(--terra); }
 /* scan-failure notice in the results stage (a failed scan must not read as "Nothing found") */
 #af-msg { margin-top: 0.875rem; }
 

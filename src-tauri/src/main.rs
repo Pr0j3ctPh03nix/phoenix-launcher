@@ -3,18 +3,13 @@
 //! Tauri desktop app. The window/UI is HTML/CSS/JS under ../frontend; the engine
 //! (config/downloader/github/manifest/install/state/steaminf/verify/engine, plus
 //! keep/trust/selfupdate/mirror/launch/autofind/fslock) is UI-agnostic pure Rust. This binary is
-//! only wiring: the command layer (cmd/*), the webview wire contract (views.rs), and a headless
-//! CLI (cli.rs) for testing in debug builds.
+//! only wiring: the command layer (cmd/*) and the webview wire contract (views.rs).
 //!
 //! i18n note: user-facing labels are derived in the frontend (it owns the language); the shell
 //! ships raw data + minimal hints (`primary_action`, `can_play`, …). Manifest labels pass through
 //! as plain strings or `{lang: text}` objects for the frontend to resolve.
 
 mod autofind;
-// Debug-only like its dispatcher below: gated at the MODULE, not just the call site, so release
-// builds neither ship the CLI code nor warn about it being dead (nothing references it there).
-#[cfg(debug_assertions)]
-mod cli;
 mod cmd;
 mod config;
 mod downloader;
@@ -30,6 +25,7 @@ mod manifest;
 // see its own module doc.
 mod minisig;
 mod mirror;
+mod relocate;
 mod selfupdate;
 // The download-source model: the ranking, the walk, and the wire a long download rides.
 mod source;
@@ -106,6 +102,10 @@ fn run_gui() {
             cmd::game::game_delete_extras,
             cmd::game::phoenix_keep,
             cmd::game::game_cancel,
+            cmd::relocate::move_source,
+            cmd::relocate::move_target,
+            cmd::relocate::move_plan,
+            cmd::relocate::game_move,
             cmd::notes::release_notes,
             cmd::notes::launcher_notes,
             cmd::selfupdate::launcher_check,
@@ -125,31 +125,5 @@ fn run_gui() {
 }
 
 fn main() {
-    // The CLI is an engine test harness (`cargo run -- check …`), and it is DEBUG-ONLY on purpose:
-    // release builds are `windows_subsystem = "windows"` and have no console, so a shipped exe
-    // that honoured `phoenix-launcher.exe uninstall` would revert someone's game folder silently,
-    // with no confirmation and no output. Release builds ignore argv and open the window.
-    #[cfg(debug_assertions)]
-    if let Some(r) = cli_dispatch() {
-        if let Err(e) = r {
-            eprintln!("error: {e:#}");
-            std::process::exit(1);
-        }
-        return;
-    }
     run_gui();
-}
-
-#[cfg(debug_assertions)]
-fn cli_dispatch() -> Option<anyhow::Result<()>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    Some(match args.first().map(String::as_str) {
-        Some("check") => cli::run_check(&args[1..]),
-        Some("install") => cli::run_install(&args[1..]),
-        Some("uninstall") => cli::run_uninstall(&args[1..]),
-        Some("game-install") => cli::run_game_install(&args[1..]),
-        Some("game-verify") => cli::run_game_verify(&args[1..]),
-        Some("sources") => cli::run_sources(&args[1..]),
-        _ => return None, // not a CLI invocation — the caller opens the window
-    })
 }

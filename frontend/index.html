@@ -293,6 +293,7 @@
               <div class="row">
                 <button class="btn ghost inline" id="btn-fresh" data-i18n="btn.downloadGame"></button>
                 <button class="btn ghost inline" id="btn-verify" data-i18n="btn.verify"></button>
+                <button class="btn ghost inline" id="btn-move" data-i18n="btn.move"></button>
               </div>
               <span class="hint" data-i18n="set.gameInstallHint"></span>
             </div>
@@ -595,12 +596,12 @@
       </div>
 
       <div id="gd-confirm" class="hidden">
-        <p class="modal-note" data-i18n="gd.pristine"></p>
+        <p class="modal-note" id="gd-pristine" data-i18n="gd.pristine"></p>
         <!-- pre-line: the summary is deliberately two lines (size/count, then the target) -->
         <p class="modal-text" id="gd-summary"></p>
         <div class="msg" id="gd-space" hidden></div>
         <div class="modal-actions">
-          <button class="btn" id="btn-gd-go" data-i18n="btn.download"></button>
+          <button class="btn" id="btn-gd-go"></button>
           <button class="btn ghost" id="btn-gd-close" data-i18n="btn.cancel"></button>
         </div>
       </div>

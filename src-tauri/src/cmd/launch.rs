@@ -16,6 +16,7 @@ pub fn play(state: tauri::State<'_, std::sync::Arc<crate::cmd::AppState>>) -> Re
     let _op = state.begin_op("play")?;
     let s = Settings::load();
     let gd = s.resolve_game_dir().map_err(CmdError::from)?;
+    crate::install::require_usable(&gd).map_err(CmdError::from)?;
     if launch::game_running(&gd) {
         return Err(CmdError::from(
             anyhow::Error::new(crate::engine::GameRunning(gd.clone()))

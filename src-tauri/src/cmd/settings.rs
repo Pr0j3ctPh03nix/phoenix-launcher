@@ -2,9 +2,10 @@
 //! customization selections). All writes go through `Settings::update`, which serializes them.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::config::{self, Settings};
+use crate::install;
 use crate::launch;
 use crate::steaminf;
 use crate::views::{CmdError, GameDirStatus, LaunchFlagView, SettingsView};
@@ -48,6 +49,9 @@ pub fn save_settings(
     renderer: String,
     launch_flags: BTreeMap<String, bool>,
 ) -> Result<(), CmdError> {
+    if !game_dir.trim().is_empty() {
+        install::require_usable(Path::new(&game_dir))?;
+    }
     Settings::update(move |s| {
         s.source_repo = if source_repo.trim().is_empty() {
             config::DEFAULT_REPO.to_string()
@@ -78,6 +82,9 @@ pub fn save_settings(
 /// Save just the game folder (setup flow / autofind pick).
 #[tauri::command]
 pub fn set_game_dir(path: String) -> Result<(), CmdError> {
+    if !path.trim().is_empty() {
+        install::require_usable(Path::new(&path))?;
+    }
     Settings::update(move |s| {
         s.game_dir = if path.trim().is_empty() { None } else { Some(PathBuf::from(path)) };
     })
@@ -111,18 +118,35 @@ pub fn game_dir_status() -> Result<GameDirStatus, CmdError> {
     // Dev knob: PHOENIX_FORCE_SETUP=1 reports "never configured, no game beside the exe" — the
     // exact condition boot() shows the first-run setup view on — WITHOUT touching the saved
     // settings. This is the only way to SEE that view once a folder was ever chosen; it is
-    // otherwise unreachable on a configured machine. Debug-only for the same reason the CLI is:
-    // a shipped build must have no hidden switches that change what the user sees. Note the
+    // otherwise unreachable on a configured machine. Debug-only: a shipped build must have no
+    // hidden switches that change what the user sees. Note the
     // override is read-side only — going THROUGH setup (picking a folder) still saves for real.
     #[cfg(debug_assertions)]
     if std::env::var_os("PHOENIX_FORCE_SETUP").is_some_and(|v| v != "0") {
-        return Ok(GameDirStatus { dir: String::new(), configured: false, client_version: None });
+        return Ok(GameDirStatus {
+            dir: String::new(),
+            configured: false,
+            client_version: None,
+            usable: true,
+            missing: false,
+        });
     }
-    let s = Settings::load();
+    let mut s = Settings::load();
+    if s.configured_game_missing() {
+        if let Ok(beside) = config::exe_dir() {
+            if install::game_present(&beside) && install::path_usable(&beside) {
+                Settings::update(|s| s.game_dir = Some(beside)).map_err(CmdError::from)?;
+                s = Settings::load();
+            }
+        }
+    }
+    let missing = s.configured_game_missing();
     let configured = s.game_dir.is_some();
     let dir = s.resolve_game_dir().map_err(CmdError::from)?;
     Ok(GameDirStatus {
         configured,
+        usable: install::path_usable(&dir),
+        missing,
         client_version: steaminf::client_version(&dir),
         dir: dir.display().to_string(),
     })

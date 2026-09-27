@@ -1796,8 +1796,7 @@ impl BaseAction {
         matches!(self, BaseAction::Missing | BaseAction::Differs | BaseAction::Unreadable)
     }
 
-    /// The wire name for this verdict — one word, shared by the view layer and the debug CLI so
-    /// they can never drift into describing the same state differently.
+    /// The wire name for this verdict — one word, for the view layer.
     pub fn word(self) -> &'static str {
         match self {
             BaseAction::UpToDate => "intact",
@@ -1844,13 +1843,10 @@ impl BaseStatus {
 #[derive(Debug)]
 pub struct BaseReport {
     pub version: String,
-    /// Read by the debug-only CLI's report line; the GUI view doesn't carry it.
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
-    pub tag: String,
     pub written: usize,
     pub up_to_date: usize,
-    /// Read by the debug-only CLI and the tests; the GUI view doesn't carry it.
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    /// Read by the tests; the GUI view doesn't carry it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub skipped: usize,
     /// Bytes downloaded (the sum of written file sizes).
     pub bytes: u64,
@@ -2174,6 +2170,30 @@ pub enum SubdirIssue {
     Reserved,
     /// Longer than `GAME_SUBDIR_MAX`.
     TooLong,
+    NonAscii,
+}
+
+pub fn path_usable(p: &Path) -> bool {
+    p.to_str().is_some_and(|s| s.is_ascii())
+}
+
+#[derive(Debug)]
+pub struct UnusablePath(pub PathBuf);
+
+impl std::fmt::Display for UnusablePath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} has non-English letters in it — Dota 2 6.88 cannot run from it", self.0.display())
+    }
+}
+
+impl std::error::Error for UnusablePath {}
+
+pub fn require_usable(p: &Path) -> Result<()> {
+    if path_usable(p) {
+        Ok(())
+    } else {
+        Err(UnusablePath(p.to_path_buf()).into())
+    }
 }
 
 /// Vet a destination folder NAME — one path component, typed by the user.
@@ -2194,6 +2214,9 @@ pub fn subdir_issue(name: &str) -> Option<SubdirIssue> {
     }
     if name.contains([':', '*', '?', '"', '<', '>', '|']) || name.chars().any(|c| c.is_control()) {
         return Some(SubdirIssue::Chars);
+    }
+    if !name.is_ascii() {
+        return Some(SubdirIssue::NonAscii);
     }
     // Win32 resolves `dota2 ` and `dota2.` to `dota2`, so a name that only differs by an edge
     // space or dot is a name the user cannot actually have. `..` and `.` fall in here too.
@@ -2654,9 +2677,6 @@ pub fn install_base(
     cancel: Option<&AtomicBool>,
     only: Option<&HashSet<String>>,
 ) -> Result<BaseReport> {
-    // The wire's release NAMES this run; every source it later swaps to is opened for that same
-    // tag, so identity comes from the manifest already verified and only the bytes move.
-    let release = wire.release();
     // cancellable from the first file: repairing a live folder hashes it before a byte is
     // downloaded, and a Cancel that only took effect once the download started sat inert for
     // minutes on exactly the screen that shows a Stop button
@@ -2677,7 +2697,6 @@ pub fn install_base(
 
     let report = |written: usize, bytes: u64| BaseReport {
         version: manifest.version.clone(),
-        tag: release.tag_name.clone(),
         written,
         up_to_date,
         skipped,
@@ -4746,7 +4765,8 @@ mod tests {
     fn a_destination_name_that_would_not_be_that_folder_is_refused() {
         assert_eq!(subdir_issue(GAME_SUBDIR), None);
         assert_eq!(subdir_issue("Dota 2 6.88f"), None, "spaces and dots inside are fine");
-        assert_eq!(subdir_issue("Дота"), None, "and so is anything not ASCII");
+        assert_eq!(subdir_issue("Дота"), Some(SubdirIssue::NonAscii));
+        assert_eq!(subdir_issue("café"), Some(SubdirIssue::NonAscii));
 
         assert_eq!(subdir_issue(""), Some(SubdirIssue::Empty));
         assert_eq!(subdir_issue("a/b"), Some(SubdirIssue::Separator));
@@ -4763,9 +4783,15 @@ mod tests {
         assert_eq!(subdir_issue("nul"), Some(SubdirIssue::Reserved));
         assert_eq!(subdir_issue("COM1.txt"), Some(SubdirIssue::Reserved));
         assert_eq!(subdir_issue(&"x".repeat(GAME_SUBDIR_MAX + 1)), Some(SubdirIssue::TooLong));
-        // the length cap counts CHARACTERS, not bytes: a Cyrillic name is two bytes a letter and
-        // must not be refused at half the length an ASCII one is allowed
-        assert_eq!(subdir_issue(&"я".repeat(GAME_SUBDIR_MAX)), None);
+    }
+
+    #[test]
+    fn a_game_path_with_non_english_letters_is_unusable() {
+        assert!(path_usable(Path::new(r"C:\Games\Dota 2 6.88f (old)")));
+        assert!(path_usable(Path::new(r"D:\")));
+        assert!(!path_usable(Path::new(r"C:\Игры\dota2_688f")));
+        assert!(!path_usable(Path::new(r"C:\Users\José\dota")));
+        assert!(require_usable(Path::new(r"C:\Игры")).unwrap_err().is::<UnusablePath>());
     }
 
     /// The head shown and the path sent come from one rule, and the case that proves it is a drive

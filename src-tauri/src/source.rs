@@ -104,7 +104,7 @@ struct Registry {
 }
 
 /// Seeded from `Settings::load()` on first touch — the same shape as `install::INFLIGHT`, and what
-/// lets the CLI and the tests reach it without a boot call.
+/// lets the tests reach it without a boot call.
 static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| {
     Mutex::new(Registry {
         sources: Settings::load().sources,
@@ -290,10 +290,8 @@ fn default_repo(payload: Payload) -> &'static str {
 /// repo name to override — `Mirror::fetch_release` ignores the parameter entirely. Left in the
 /// ranking, a mirror would answer a 404 from the overridden repo with the DEFAULT tree out of its
 /// own `mod/` directory, and the launcher would install a payload from a repo the user did not
-/// name. Signed, so not a trust break, and only reachable by hand-editing settings.json or through
-/// the debug CLI's `--repo`/`--game-repo` — but "the answer came from somewhere else entirely" is
-/// not a thing an override may quietly mean. This rule used to live in `cli.rs`, applied on two of
-/// its three paths and nowhere in the GUI; here it is on every read either makes.
+/// name. Signed, so not a trust break, and only reachable by hand-editing settings.json — but "the
+/// answer came from somewhere else entirely" is not a thing an override may quietly mean.
 fn dial_for(settings: &Settings, repo: &str, payload: Payload) -> (Dial, Vec<Source>) {
     let ranking = match repo == default_repo(payload) {
         true => ranking(),
@@ -1044,8 +1042,7 @@ fn refresh_list_with(
 }
 
 /// Bring the source model up, once, from `main.rs`'s Tauri setup — never from the frontend. A
-/// webview that fails to load must not be what decides whether sources get resolved, and the CLI
-/// needs the same entry point.
+/// webview that fails to load must not be what decides whether sources get resolved.
 ///
 /// Step 1 is synchronous, so every command is answerable from this instant and the active source
 /// for the whole rest of the sequence is the head of the LAST ranking. Everything else runs on a
@@ -1290,8 +1287,8 @@ mod tests {
     /// A mirror is addressed by payload directory and ignores `repo` outright, so a mirror left in
     /// the ranking would answer the overridden repo's 404 with the DEFAULT tree from its own
     /// directory — an install from a repo nobody named. The ranking therefore collapses to the
-    /// built-in entry, for every payload and both callers (the debug CLI's flags and a hand-edited
-    /// settings.json), rather than being derived again by whoever happens to be opening a wire.
+    /// built-in entry, for every payload, rather than being derived again by whoever happens to be
+    /// opening a wire.
     #[test]
     fn a_repo_the_build_does_not_name_never_dials_a_mirror() {
         let _t = turn();

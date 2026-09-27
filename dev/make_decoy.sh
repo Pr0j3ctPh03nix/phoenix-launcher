@@ -7,8 +7,7 @@
 #   <root>/game/dota/cfg/          gc_client.cfg lands here
 #   <root>/game/bin/win64/         winmm.dll lands here
 #
-# With the dirs empty, `check` reports every managed file as [install]. Point the updater at it
-# with:  cargo run -- check --game <root> --repo <owner/name>
+# Point the launcher at it by picking <root> as the game folder in the GUI.
 #
 # Pass a second arg to set the reported ClientVersion (display only).
 set -e

@@ -43,11 +43,13 @@ pub async fn game_target(base: String, sub: Option<String>) -> GameTargetView {
     // keystroke is invalid makes the path jump around under the cursor.
     let (prefix, target) = install::target_of(&base, sub.as_deref());
     let target_path = PathBuf::from(&target);
+    let bad_base = !install::path_usable(Path::new(&base));
     GameTargetView {
         prefix,
         // a refused name names no folder, so there is nothing to hand on
-        path: issue.is_none().then_some(target),
+        path: (issue.is_none() && !bad_base).then_some(target),
         name_error: issue.map(crate::views::subdir_issue_key),
+        bad_base,
         default_name: install::GAME_SUBDIR.to_string(),
         occupied: install::game_started(&target_path),
         base_occupied: install::game_started(Path::new(&base)),
@@ -74,6 +76,7 @@ pub async fn game_plan(
         let _op = st.begin_op("game plan")?;
         let settings = Settings::load();
         let dir = PathBuf::from(target);
+        install::require_usable(&dir).map_err(CmdError::from)?;
         let manifest = game_manifest(&settings).map_err(CmdError::from)?;
         // Planning an EMPTY folder is instant, but the user may well pick one that already holds
         // a game — then this hashes gigabytes. Emit ticks so the dialog reports progress instead
@@ -127,6 +130,7 @@ pub async fn game_install(
         install::cancel_warm();
         let settings = Settings::load();
         let dir = PathBuf::from(&target);
+        install::require_usable(&dir).map_err(CmdError::from)?;
         let (wire, manifest) = open_game(&settings)?;
 
         let emit = |p: engine::OpProgress| {
@@ -212,6 +216,7 @@ pub async fn game_repair(
         let _op = st.begin_op("game repair")?;
         let settings = Settings::load();
         let dir = settings.resolve_game_dir().map_err(CmdError::from)?;
+        install::require_usable(&dir).map_err(CmdError::from)?;
         let (wire, manifest) = open_game(&settings)?;
 
         // Pins FIRST, and only then the writes. If the order were reversed a failure mid-download
@@ -767,6 +772,12 @@ mod tests {
         assert_eq!(bad.name_error, Some("chars"));
         assert_eq!(bad.path, None);
         assert_eq!(bad.prefix, ok.prefix, "the field keeps the path in front of the cursor");
+        assert!(!ok.bad_base);
+
+        let cyr = target(r"C:\Игры-phoenix-test", Some("dota2_688f"));
+        assert!(cyr.bad_base);
+        assert_eq!(cyr.name_error, None);
+        assert_eq!(cyr.path, None);
 
         // switched off: the picked folder IS the destination, and everything in it is about to be
         // somebody else's file in a game folder

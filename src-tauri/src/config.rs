@@ -1,4 +1,4 @@
-//! Persisted updater settings. Both the GUI and the CLI load/override these.
+//! Persisted updater settings.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -86,8 +86,7 @@ pub struct Source {
 }
 
 impl Source {
-    /// A mirror at `url`, unnamed and never measured — the debug CLI's `--mirror`, which is handed
-    /// an address and nothing else.
+    #[cfg(test)]
     pub fn at(url: impl Into<String>) -> Self {
         Self { url: Some(url.into()), name: None, measured: None }
     }
@@ -507,9 +506,17 @@ impl Settings {
         if let Some(g) = &self.game_dir {
             return Ok(g.clone());
         }
-        let exe = std::env::current_exe().context("locating the updater executable")?;
-        Ok(exe.parent().context("updater executable has no parent dir")?.to_path_buf())
+        exe_dir()
     }
+
+    pub fn configured_game_missing(&self) -> bool {
+        self.game_dir.as_ref().is_some_and(|g| matches!(g.try_exists(), Ok(false)))
+    }
+}
+
+pub fn exe_dir() -> Result<PathBuf> {
+    let exe = std::env::current_exe().context("locating the updater executable")?;
+    Ok(exe.parent().context("updater executable has no parent dir")?.to_path_buf())
 }
 
 #[cfg(test)]
