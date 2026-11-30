@@ -81,9 +81,9 @@ pub async fn game_move(
     target: String,
 ) -> Result<MoveView, CmdError> {
     let st = state.inner().clone();
-    st.game_cancel.store(false, Ordering::Relaxed);
     tauri::async_runtime::spawn_blocking(move || {
         let _op = st.begin_op("game move")?;
+        st.game_cancel.store(false, Ordering::Relaxed);
         install::cancel_warm();
         let src = source()?;
         let dst = PathBuf::from(&target);

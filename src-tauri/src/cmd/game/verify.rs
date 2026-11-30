@@ -136,20 +136,25 @@ pub async fn phoenix_keep(
         let _op = st.begin_op("keep")?;
         let settings = Settings::load();
         let dir = settings.resolve_game_dir().map_err(CmdError::from)?;
-        let resolved: Option<HashMap<String, String>> = shim_manifest(&settings).ok().map(|m| {
-            engine::resolve(&m, &settings.selections)
-                .into_iter()
-                .map(|f| (f.dest, f.sha256))
-                .collect()
-        });
-        let keep: Vec<String> = match &resolved {
-            Some(map) => keep.into_iter().filter(|d| map.contains_key(d)).collect(),
-            None => keep,
-        };
-        crate::keep::pin_all(&dir, &keep, |dest| dir.join(dest), |dest| {
-            resolved.as_ref().and_then(|m| m.get(dest).cloned())
-        })
-        .map_err(CmdError::from)
+        let allowed: HashMap<String, String> = shim_manifest(&settings)
+            .ok()
+            .map(|m| {
+                engine::resolve(&m, &settings.selections)
+                    .into_iter()
+                    .map(|f| (f.dest, f.sha256))
+                    .collect()
+            })
+            .or_else(|| {
+                crate::state::InstalledState::load(&dir)
+                    .map(|s| s.files.into_iter().map(|f| (f.dest, f.sha256)).collect())
+            })
+            .unwrap_or_default();
+        let keep: Vec<String> = keep.into_iter().filter(|d| allowed.contains_key(d)).collect();
+        if keep.is_empty() {
+            return Ok(0);
+        }
+        crate::keep::pin_all(&dir, &keep, |dest| dir.join(dest), |dest| allowed.get(dest).cloned())
+            .map_err(CmdError::from)
     })
     .await
     .map_err(CmdError::task)?
@@ -160,9 +165,9 @@ pub async fn your_files(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<GameVerifyView, CmdError> {
     let st = state.inner().clone();
-    st.game_cancel.store(false, Ordering::Relaxed);
     tauri::async_runtime::spawn_blocking(move || {
         let _op = st.begin_op("your files")?;
+        st.game_cancel.store(false, Ordering::Relaxed);
         let pf = game_preflight(false)?;
 
         let mut claimed: HashSet<String> =
@@ -229,9 +234,9 @@ pub async fn game_verify(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<GameVerifyView, CmdError> {
     let st = state.inner().clone();
-    st.game_cancel.store(false, Ordering::Relaxed);
     tauri::async_runtime::spawn_blocking(move || {
         let _op = st.begin_op("game verify")?;
+        st.game_cancel.store(false, Ordering::Relaxed);
         let pf = game_preflight(true)?;
 
         let emit = emit_progress(&app);

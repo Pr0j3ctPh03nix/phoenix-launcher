@@ -94,6 +94,8 @@ fn mark(key: Option<&str>, failed: bool) {
         }
         if failed {
             reg.failed.insert(owned);
+        } else {
+            reg.failed.remove(&owned);
         }
     }
     notify();

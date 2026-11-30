@@ -206,12 +206,16 @@ fn asset_response(gh: &Github, asset: &Asset, range: Option<String>) -> Result<u
     match first {
         Ok(r) if (200..300).contains(&r.status()) => Ok(r),
         Ok(r) if (300..400).contains(&r.status()) => {
-            let loc = r
-                .header("Location")
-                .context("redirect response without a Location header")?
-                .to_string();
+            let loc = r.header("Location").ok_or_else(|| {
+                anyhow::Error::new(NetKind::Transport)
+                    .context("redirect response without a Location header")
+            })?;
+            let resolved = transport::resolve(&asset.url, loc).ok_or_else(|| {
+                anyhow::Error::new(NetKind::Transport)
+                    .context(format!("unresolvable redirect target for {}", asset.name))
+            })?;
             let context = format!("fetching {} from storage", asset.name);
-            transport::fetch(&gh.agent, &loc, gh.schemes, |req, _same_origin| {
+            transport::fetch(&gh.agent, &resolved, gh.schemes, |req, _same_origin| {
                 with_range(req.set("User-Agent", UA))
             })
             .map_err(|e| redact_fetch_error(e, &context))

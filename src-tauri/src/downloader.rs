@@ -185,7 +185,7 @@ pub fn stream_to_file(
         prefix = 0; // server declined the Range, or answered a different one — restart at zero
         hasher = Sha256::new();
     }
-    let total: Option<u64> = body.content_length.map(|l| l + prefix);
+    let total: Option<u64> = body.content_length.and_then(|l| l.checked_add(prefix));
     let mut reader = body.reader;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -201,7 +201,9 @@ pub fn stream_to_file(
     let mut buf = vec![0u8; 256 * 1024];
     let mut written = prefix;
     loop {
-        let n = reader.read(&mut buf)?;
+        let n = reader.read(&mut buf).map_err(|e| {
+            anyhow::Error::new(NetKind::Transport).context(format!("reading response body: {e}"))
+        })?;
         if n == 0 {
             break;
         }

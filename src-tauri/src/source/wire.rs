@@ -22,7 +22,7 @@ struct Live {
 pub struct Wire {
     repo: String,
     payload: Payload,
-    tag: String,
+    requested_tag: Option<String>,
     ranking: Vec<Source>,
     settings: Settings,
     dial: Dial,
@@ -54,7 +54,7 @@ impl Wire {
         Ok(Self {
             repo: repo.to_string(),
             payload,
-            tag: opened.release.tag_name.clone(),
+            requested_tag: tag.map(str::to_string),
             ranking,
             settings: settings.clone(),
             dial,
@@ -82,26 +82,27 @@ impl Wire {
             return Ok(false);
         }
         let mut tried = self.tried.lock().unwrap_or_else(|e| e.into_inner());
-        let mut live = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        if live.gen != seen {
-            return Ok(false);
-        }
-        report_failed(live.key.as_deref());
-        tried.insert(live.key.clone());
+        let (failed_key, tag) = {
+            let live = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            if live.gen != seen {
+                return Ok(false);
+            }
+            (live.key.clone(), live.release.tag_name.clone())
+        };
+        report_failed(failed_key.as_deref());
+        tried.insert(failed_key);
         let opened = open_next(
             &self.dial,
             &self.ranking,
             &self.repo,
             self.payload,
-            Some(&self.tag),
+            Some(&tag),
             &mut tried,
         )?;
-        *live = Live {
-            gen: live.gen + 1,
-            key: opened.key,
-            resolved: Arc::new(Resolved::new(opened.dl, &opened.release)),
-            release: Arc::new(opened.release),
-        };
+        let resolved = Arc::new(Resolved::new(opened.dl, &opened.release));
+        let release = Arc::new(opened.release);
+        let mut live = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        *live = Live { gen: live.gen + 1, key: opened.key, resolved, release };
         Ok(true)
     }
 
@@ -115,16 +116,23 @@ impl Wire {
             let (resolved, release) = match live {
                 Some(already_open) => already_open,
                 None => {
-                    let opened =
-                        open_one(&self.dial, source, &self.repo, self.payload, Some(&self.tag))?;
+                    let opened = open_one(
+                        &self.dial,
+                        source,
+                        &self.repo,
+                        self.payload,
+                        self.requested_tag.as_deref(),
+                    )?;
+                    let resolved = Arc::new(Resolved::new(opened.dl, &opened.release));
+                    let release = Arc::new(opened.release);
                     let mut cur = self.inner.write().unwrap_or_else(|e| e.into_inner());
                     *cur = Live {
                         gen: cur.gen + 1,
                         key: opened.key,
-                        resolved: Arc::new(Resolved::new(opened.dl, &opened.release)),
-                        release: Arc::new(opened.release),
+                        resolved: resolved.clone(),
+                        release: release.clone(),
                     };
-                    (cur.resolved.clone(), cur.release.clone())
+                    (resolved, release)
                 }
             };
             engine::manifest_of(&self.settings, resolved.dl(), &release, self.payload)

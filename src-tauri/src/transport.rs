@@ -172,19 +172,25 @@ pub fn body_of(resp: ureq::Response) -> crate::downloader::Body {
     crate::downloader::Body { range_start, content_length, reader: resp.into_reader() }
 }
 
-fn origin_of(url: &str) -> Option<(String, String)> {
+fn origin_of(url: &str) -> Option<(String, String, Option<u16>)> {
     let u = url::Url::parse(url).ok()?;
-    Some((u.scheme().to_string(), u.host_str()?.to_string()))
+    Some((u.scheme().to_string(), u.host_str()?.to_string(), u.port_or_known_default()))
 }
 
-fn is_same_or_more_secure_origin(start: &Option<(String, String)>, current_url: &str) -> bool {
-    let (Some((s0, h0)), Some((s1, h1))) = (start, origin_of(current_url)) else {
+fn is_same_or_more_secure_origin(
+    start: &Option<(String, String, Option<u16>)>,
+    current_url: &str,
+) -> bool {
+    let (Some((s0, h0, p0)), Some((s1, h1, p1))) = (start, origin_of(current_url)) else {
         return false;
     };
-    *h0 == h1 && (*s0 == s1 || (s0 != "https" && s1 == "https"))
+    if *h0 != h1 {
+        return false;
+    }
+    (*s0 == s1 && *p0 == p1) || (s0 == "http" && s1 == "https" && *p0 == Some(80) && p1 == Some(443))
 }
 
-fn resolve(base: &str, location: &str) -> Option<String> {
+pub fn resolve(base: &str, location: &str) -> Option<String> {
     let base = url::Url::parse(base).ok()?;
     Some(base.join(location).ok()?.to_string())
 }

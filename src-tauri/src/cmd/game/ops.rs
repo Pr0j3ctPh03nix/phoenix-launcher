@@ -43,9 +43,9 @@ pub async fn game_plan(
     target: String,
 ) -> Result<GamePlanView, CmdError> {
     let st = state.inner().clone();
-    st.game_cancel.store(false, Ordering::Relaxed);
     tauri::async_runtime::spawn_blocking(move || {
         let _op = st.begin_op("game plan")?;
+        st.game_cancel.store(false, Ordering::Relaxed);
         let settings = Settings::load();
         let dir = PathBuf::from(target);
         install::require_usable(&dir).map_err(CmdError::from)?;
@@ -79,9 +79,9 @@ pub async fn game_install(
     target: String,
 ) -> Result<GameInstallView, CmdError> {
     let st = state.inner().clone();
-    st.game_cancel.store(false, Ordering::Relaxed);
     tauri::async_runtime::spawn_blocking(move || {
         let _op = st.begin_op("game download")?;
+        st.game_cancel.store(false, Ordering::Relaxed);
         install::cancel_warm();
         let settings = Settings::load();
         let dir = PathBuf::from(&target);
@@ -98,6 +98,7 @@ pub async fn game_install(
             None,
         )
         .map_err(CmdError::from)?;
+        crate::engine::ratchet_installed(&settings, Payload::Game, &manifest);
 
         Settings::update(|s| s.game_dir = Some(dir.clone())).map_err(CmdError::from)?;
 
@@ -133,9 +134,9 @@ pub async fn game_repair(
     keep: Vec<String>,
 ) -> Result<GameInstallView, CmdError> {
     let st = state.inner().clone();
-    st.game_cancel.store(false, Ordering::Relaxed);
     tauri::async_runtime::spawn_blocking(move || {
         let _op = st.begin_op("game repair")?;
+        st.game_cancel.store(false, Ordering::Relaxed);
         let settings = Settings::load();
         let dir = settings.resolve_game_dir().map_err(CmdError::from)?;
         install::require_usable(&dir).map_err(CmdError::from)?;
@@ -143,6 +144,8 @@ pub async fn game_repair(
 
         let by_dest: HashMap<&str, &str> =
             manifest.files.iter().map(|f| (f.dest.as_str(), f.sha256.as_str())).collect();
+        let keep: Vec<String> =
+            keep.into_iter().filter(|d| by_dest.contains_key(d.as_str())).collect();
         crate::keep::pin_all(&dir, &keep, install::base_paths(&dir), |dest| {
             by_dest.get(dest).map(|h| h.to_string())
         })
@@ -169,6 +172,7 @@ pub async fn game_repair(
             Some(&only),
         )
         .map_err(CmdError::from)?;
+        crate::engine::ratchet_installed(&settings, Payload::Game, &manifest);
         crate::keep::unpin_all(&dir, &only).map_err(CmdError::from)?;
         Ok(GameInstallView {
             game_version: report.version,

@@ -88,6 +88,24 @@ fn stmt_command(stmt: &str) -> Option<String> {
     (!tok.is_empty()).then(|| tok.to_ascii_lowercase())
 }
 
+fn split_statements(code: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut quoted = false;
+    for (i, &b) in code.as_bytes().iter().enumerate() {
+        match b {
+            b'"' => quoted = !quoted,
+            b';' if !quoted => {
+                out.push(&code[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&code[start..]);
+    out
+}
+
 /// The autoexec body without the statements that set a `PINNED_CONVARS` convar — `None` when
 /// there is nothing to strip. Everything else survives verbatim, line endings included (`\r`
 /// rides as trailing whitespace): a line reduced to nothing disappears, one reduced to its
@@ -98,8 +116,8 @@ pub fn strip_pinned(content: &str) -> Option<String> {
     for line in content.split('\n') {
         let (code, comment) = split_comment(line);
         let mut removed = false;
-        let kept: Vec<&str> = code
-            .split(';')
+        let kept: Vec<&str> = split_statements(code)
+            .into_iter()
             .filter(|s| {
                 let hit = stmt_command(s).is_some_and(|c| PINNED_CONVARS.contains(&c.as_str()));
                 removed |= hit;
@@ -114,7 +132,7 @@ pub fn strip_pinned(content: &str) -> Option<String> {
         let code = kept.join(";");
         if !code.trim().is_empty() || !comment.is_empty() {
             out.push(format!("{code}{comment}"));
-        } // else: the line only set pinned convars — gone entirely
+        }
     }
     changed.then(|| out.join("\n"))
 }
