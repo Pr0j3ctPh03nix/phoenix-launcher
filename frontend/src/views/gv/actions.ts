@@ -31,8 +31,8 @@ export async function withGvWorking(
     gvMsg(errText(e));
     return false;
   } finally {
-    gvWorking(null);
     releaseBusy(busy);
+    gvWorking(null);
   }
 }
 
@@ -74,7 +74,7 @@ export async function gvApply(): Promise<void> {
   });
   if (!ok) return;
 
-  if (keepPhx.length || keepGame.length) {
+  if (keepPhx.length || (keepGame.length && !game.length)) {
     const keptOk = await withGvWorking(t("gv.keeping"), async () => {
       if (keepPhx.length) await invokeCommand("phoenix_keep", { keep: keepPhx });
       if (keepGame.length && !game.length) {

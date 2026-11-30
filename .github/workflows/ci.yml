@@ -55,7 +55,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          key=$(tr -d '\r' < .tooling/keys/phoenix-active.pub | awk 'NF && !/^untrusted comment:/ { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); count++; k=$0 } END { if (count == 1) print k }')
+          key=$(sed '1s/^\xef\xbb\xbf//' .tooling/keys/phoenix-active.pub | tr -d '\r' | awk 'NF && !/^untrusted comment:/ { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); count++; k=$0 } END { if (count == 1) print k }')
           if [ -z "$key" ]; then
             echo "failed to extract single key line from .tooling/keys/phoenix-active.pub"
             exit 1
@@ -99,6 +99,9 @@ jobs:
 
       - name: Frontend consistency (i18n parity + DOM ids)
         run: bun dev/check_i18n.js
+
+      - name: Build frontend
+        run: bun run build:frontend
 
       - name: Test
         working-directory: src-tauri

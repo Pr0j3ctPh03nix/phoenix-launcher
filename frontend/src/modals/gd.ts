@@ -32,6 +32,7 @@ import { gdAdoptDir } from "../views/settings_form";
 
 const GD_STAGES = ["gd-dest", "gd-plan", "gd-confirm", "gd-run", "gd-err"] as const;
 const SPACE_MARGIN = 512 * 1024 * 1024;
+let gdPlanSeq = 0;
 
 type GdStageName = "dest" | "plan" | "confirm" | "run" | "err";
 
@@ -85,6 +86,7 @@ export function gdNotice(title: string, text: string): void {
 }
 
 export function gdClose(): void {
+  gdPlanSeq++;
   if (!$("gd-plan").classList.contains("hidden")) {
     invokeCommand("game_cancel").catch(() => {});
   }
@@ -247,6 +249,7 @@ export function startGameResume(): void {
 }
 
 export async function gdOpen(origin: GdOrigin, dir: string): Promise<void> {
+  const seq = ++gdPlanSeq;
   gd.mode = "install";
   gd.origin = origin;
   gd.dir = dir;
@@ -260,13 +263,16 @@ export async function gdOpen(origin: GdOrigin, dir: string): Promise<void> {
   let planUnlisten: UnlistenFn | null = null;
   try {
     planUnlisten = await listenEvent("op-progress", (ev) => {
+      if (seq !== gdPlanSeq) return;
       const p = ev.payload;
       if (p.op !== "plan") return;
       $("gd-plan-line").textContent = t("gd.checking", { i: p.current, n: p.total });
       $("gd-plan-sub").textContent = p.item || "";
     });
+    if (seq !== gdPlanSeq) return;
     plan = await invokeCommand("game_plan", { target: dir });
   } catch (e) {
+    if (seq !== gdPlanSeq) return;
     const ce = asCmdError(e);
     if (ce && ce.kind === "cancelled") return;
     if ($("gd-modal").classList.contains("hidden")) return;
@@ -278,7 +284,7 @@ export async function gdOpen(origin: GdOrigin, dir: string): Promise<void> {
     planUnlisten = runUnlisten(planUnlisten);
   }
 
-  if ($("gd-modal").classList.contains("hidden")) return;
+  if (seq !== gdPlanSeq || $("gd-modal").classList.contains("hidden")) return;
   gd.bytes = plan.bytes;
   const disk = (plan.diskBytes / GB).toFixed(1);
   $("gd-summary").textContent =
@@ -298,6 +304,7 @@ export async function gdOpen(origin: GdOrigin, dir: string): Promise<void> {
 }
 
 export async function mvPlan(origin: GdOrigin, dir: string): Promise<void> {
+  const seq = ++gdPlanSeq;
   gd.mode = "move";
   gd.origin = origin;
   gd.dir = dir;
@@ -309,6 +316,7 @@ export async function mvPlan(origin: GdOrigin, dir: string): Promise<void> {
   try {
     plan = await invokeCommand("move_plan", { target: dir });
   } catch (e) {
+    if (seq !== gdPlanSeq) return;
     if ($("gd-modal").classList.contains("hidden")) return;
     $("gd-err-msg").textContent = errText(e);
     $("btn-gd-retry").classList.add("hidden");
@@ -316,7 +324,7 @@ export async function mvPlan(origin: GdOrigin, dir: string): Promise<void> {
     return;
   }
 
-  if ($("gd-modal").classList.contains("hidden")) return;
+  if (seq !== gdPlanSeq || $("gd-modal").classList.contains("hidden")) return;
   gd.bytes = plan.bytes;
   $("gd-summary").textContent = [
     t("mv.confirm", { gb: (plan.bytes / GB).toFixed(1), n: plan.files, dir }),
@@ -452,15 +460,17 @@ export async function gdRun(): Promise<void> {
     } else {
       setStatus(t("status.gvOk"), "ok", t("gv.repaired", { n: 0 }));
     }
-    if (currentView() === "gv") {
+    const phx = gd.thenPhoenix?.length ? gd.thenPhoenix : null;
+    gd.thenPhoenix = null;
+    const fromGv = currentView() === "gv";
+    if (fromGv) {
       showView("main");
       $("view-main").classList.add("revealed");
-      void doCheck();
     }
-    if (gd.thenPhoenix && gd.thenPhoenix.length) {
-      const phx = gd.thenPhoenix;
-      gd.thenPhoenix = null;
+    if (phx) {
       void doApply(phx);
+    } else if (fromGv) {
+      void doCheck();
     }
     return;
   }

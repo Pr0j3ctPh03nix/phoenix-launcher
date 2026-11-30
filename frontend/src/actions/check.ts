@@ -36,8 +36,8 @@ export async function doCheck(): Promise<void> {
   const busy = acquireBusy();
   if (busy == null) return;
   setStatus(t("status.working"), "busy", t("detail.reading"));
-  const [, game] = await Promise.allSettled([checkLauncher(), invokeCommand("check")]);
   try {
+    const [, game] = await Promise.allSettled([checkLauncher(), invokeCommand("check")]);
     if (game.status === "rejected") throw game.reason;
     applyCheck(game.value);
   } catch (e) {
