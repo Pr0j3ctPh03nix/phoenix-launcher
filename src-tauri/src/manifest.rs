@@ -287,12 +287,9 @@ impl Manifest {
         let malformed = |h: &str| {
             h.len() != 64 || !h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         };
-        // `.get`, not `[..12]`: a malformed hash can hold multibyte characters, and slicing on a
-        // non-boundary panics — the same trap check_dest and the B1 check document
-        let short = |h: &str| h.get(..12).unwrap_or(h).to_string();
         for (_, sha, _) in self.payload_entries() {
             if malformed(sha) {
-                bail_invalid(format!("entry sha256 {} is not 64 lowercase hex", short(sha)))?;
+                bail_invalid(format!("entry sha256 {} is not 64 lowercase hex", short_hash(sha)))?;
             }
         }
         for b in &self.bundles {
@@ -300,7 +297,7 @@ impl Manifest {
                 bail_invalid(format!(
                     "bundle {} psha256 {} is not 64 lowercase hex",
                     b.name,
-                    short(&b.psha256)
+                    short_hash(&b.psha256)
                 ))?;
             }
             for m in &b.members {
@@ -308,7 +305,7 @@ impl Manifest {
                     bail_invalid(format!(
                         "bundle {} member {} is not 64 lowercase hex",
                         b.name,
-                        short(m)
+                        short_hash(m)
                     ))?;
                 }
             }
@@ -395,12 +392,10 @@ impl Manifest {
             let mut total: u64 = 0;
             for m in &b.members {
                 let Some(&size) = size_of.get(m.as_str()) else {
-                    // .get, not [..12]: a malformed hash can hold multibyte characters, and
-                    // slicing on a non-boundary panics — same trap check_dest documents
                     return bail_invalid(format!(
                         "B1: {} member {} matches no entry",
                         b.name,
-                        m.get(..12).unwrap_or(m)
+                        short_hash(m)
                     ));
                 };
                 if size == 0 {
@@ -419,14 +414,11 @@ impl Manifest {
             }
         }
 
-        // B3: a non-empty entry with no `name` must be claimed by exactly one bundle — nothing
-        // else in the document says where its bytes would come from. ("Exactly one" is already
-        // half-guaranteed by the B5 check above.)
         for (name, sha, size) in self.payload_entries() {
             if size > 0 && name.is_none() && !all_members.contains_key(sha) {
                 bail_invalid(format!(
                     "B3: entry {} has no `name` and is in no bundle",
-                    sha.get(..12).unwrap_or(sha)
+                    short_hash(sha)
                 ))?;
             }
         }
@@ -434,8 +426,10 @@ impl Manifest {
     }
 }
 
-/// A bundle-invariant violation: a supported schema whose document breaks a producer guarantee.
-/// A broken release — NOT an "update the launcher" answer, and not a schema refusal.
+fn short_hash(h: &str) -> &str {
+    h.get(..12).unwrap_or(h)
+}
+
 fn bail_invalid(why: String) -> Result<()> {
     Err(anyhow!("refusing a broken release manifest — {why}"))
 }

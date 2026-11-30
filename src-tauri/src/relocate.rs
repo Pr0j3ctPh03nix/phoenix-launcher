@@ -9,7 +9,6 @@ use crate::engine::{Cancelled, OpProgress, Progress};
 
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const ERROR_NOT_SAME_DEVICE: i32 = 17;
-const FREE_MARGIN: u64 = 512 * 1024 * 1024;
 const TICK_EVERY: u64 = 4 * 1024 * 1024;
 const BUF: usize = 1024 * 1024;
 
@@ -200,10 +199,10 @@ pub fn relocate(
 fn copy_tree(src: &Path, dst: &Path, progress: Progress, cancel: &AtomicBool) -> Result<()> {
     let tree = walk(src)?;
     if let Some(free) = crate::install::free_space(dst) {
-        if free < tree.bytes + FREE_MARGIN {
+        if free < tree.bytes + crate::install::DISK_MARGIN {
             bail!(
                 "not enough free space: needs ~{} MB, the volume has {} MB",
-                (tree.bytes + FREE_MARGIN) / (1024 * 1024),
+                (tree.bytes + crate::install::DISK_MARGIN) / (1024 * 1024),
                 free / (1024 * 1024)
             );
         }
