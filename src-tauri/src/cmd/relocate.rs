@@ -2,9 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use tauri::Emitter;
-
-use crate::cmd::AppState;
+use crate::cmd::{emit_progress, AppState};
 use crate::config::Settings;
 use crate::views::{self, CmdError, MovePlanView, MoveSourceView, MoveTargetView, MoveView};
 use crate::{engine, install, launch, relocate};
@@ -101,9 +99,7 @@ pub async fn game_move(
                 anyhow::Error::new(engine::GameRunning(src.clone())).context("Dota 2 is running"),
             ));
         }
-        let emit = |p: engine::OpProgress| {
-            let _ = app.emit("op-progress", p);
-        };
+        let emit = emit_progress(&app);
         let out = relocate::relocate(&src, &dst, Some(&emit), &st.game_cancel, || {
             Settings::update(|s| s.game_dir = Some(dst.clone()))
         })

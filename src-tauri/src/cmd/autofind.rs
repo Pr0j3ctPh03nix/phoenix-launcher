@@ -7,7 +7,7 @@ use tauri::Emitter;
 
 use crate::autofind;
 use crate::cmd::AppState;
-use crate::views::{CandidateView, CmdError};
+use crate::views::{AutofindProgressView, CandidateView, CmdError};
 
 /// Resets `autofind_running` when the scan closure exits — including via panic, so a crashed
 /// scan can never block every future scan with "already running".
@@ -35,7 +35,11 @@ pub async fn autofind_start(
             |p| {
                 let _ = app.emit(
                     "autofind-progress",
-                    serde_json::json!({ "scanned": p.scanned, "current": p.current, "found": p.found }),
+                    AutofindProgressView {
+                        scanned: p.scanned,
+                        current: p.current.clone(),
+                        found: p.found,
+                    },
                 );
             },
             &st.autofind_cancel,

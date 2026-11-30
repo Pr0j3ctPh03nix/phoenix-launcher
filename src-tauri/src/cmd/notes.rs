@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::cmd::AppState;
+use crate::cmd::{lock, AppState};
 use crate::config::Settings;
 use crate::engine;
 use crate::source;
@@ -25,10 +25,7 @@ pub async fn release_notes(
     tauri::async_runtime::spawn_blocking(move || {
         let settings = Settings::load();
         // freshness key: the tag the last check saw for this repo
-        let current_tag: Option<String> = st
-            .manifest_cache
-            .lock()
-            .unwrap()
+        let current_tag: Option<String> = lock(&st.manifest_cache)
             .as_ref()
             .filter(|c| c.repo == settings.source_repo)
             .map(|c| c.tag_name.clone());
@@ -71,7 +68,7 @@ pub async fn launcher_notes(
     tauri::async_runtime::spawn_blocking(move || {
         let settings = Settings::load();
         let repo = settings.launcher_repo().to_string();
-        let current_tag = st.launcher_tag.lock().unwrap().clone();
+        let current_tag = lock(&st.launcher_tag).clone();
         history(
             &repo,
             &st.launcher_notes_cache,
@@ -124,7 +121,7 @@ fn history(
     // memory first, then disk (survives restarts); a stale same-repo cache still seeds the rebuild
     let mut known: Vec<engine::NotesEntry> = Vec::new();
     {
-        let guard = slot.lock().unwrap();
+        let guard = lock(slot);
         if let Some(c) = guard.as_ref() {
             if fresh(c) {
                 return Ok(to_views(&c.entries));
@@ -138,7 +135,7 @@ fn history(
         if let Some(c) = engine::NotesCache::load(file) {
             if fresh(&c) {
                 let views = to_views(&c.entries);
-                *slot.lock().unwrap() = Some(c);
+                *lock(slot) = Some(c);
                 return Ok(views);
             }
             if c.repo == repo {
@@ -157,6 +154,6 @@ fn history(
     // stops one outliving the process that built it.
     cache.save(file);
     let views = to_views(&cache.entries);
-    *slot.lock().unwrap() = Some(cache);
+    *lock(slot) = Some(cache);
     Ok(views)
 }
