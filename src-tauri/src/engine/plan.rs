@@ -97,7 +97,7 @@ fn plan_resolved_entry(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Action::Install,
         Err(_) => Action::Update,
         Ok(md) if md.len() != f.size && !placed => Action::Update,
-        Ok(_) => match verify::sha256_file_cached(&local) {
+        Ok(md) => match verify::sha256_file_cached_meta(&local, md.len(), md.modified().ok(), 0, None) {
             Ok(h) if h == f.sha256 => Action::UpToDate,
             Ok(h) => {
                 let a = classify_mismatch(&f.dest, &h, &f.sha256, prev_sha, keep);
@@ -191,12 +191,22 @@ pub fn plan(
     remove: &[RemoveEntry],
 ) -> Vec<FileStatus> {
     let keep = KeepList::load(game_dir);
+    plan_with_keep(game_dir, resolved, prev, remove, &keep)
+}
+
+fn plan_with_keep(
+    game_dir: &Path,
+    resolved: &[FileEntry],
+    prev: Option<&InstalledState>,
+    remove: &[RemoveEntry],
+    keep: &KeepList,
+) -> Vec<FileStatus> {
     let prev_sha: HashMap<&str, &str> = prev
         .map(|p| p.files.iter().map(|f| (f.dest.as_str(), f.sha256.as_str())).collect())
         .unwrap_or_default();
     let mut out: Vec<FileStatus> = resolved
         .iter()
-        .map(|f| plan_resolved_entry(game_dir, f, &prev_sha, &keep))
+        .map(|f| plan_resolved_entry(game_dir, f, &prev_sha, keep))
         .collect();
     out.extend(plan_removals(game_dir, resolved, prev, &prev_sha, remove));
     out
@@ -206,17 +216,20 @@ pub fn evaluate(settings: &Settings, tag_name: &str, manifest: &Manifest) -> Res
     let game_dir = settings.resolve_game_dir()?;
     let resolved = resolve(manifest, &settings.selections);
     let prev = InstalledState::load(&game_dir);
-    let files = plan(&game_dir, &resolved, prev.as_ref(), &manifest.remove);
+    let keep = KeepList::load(&game_dir);
+    let files = plan_with_keep(&game_dir, &resolved, prev.as_ref(), &manifest.remove, &keep);
 
     Ok(CheckResult {
         tag: tag_name.to_string(),
         version: manifest.version.clone(),
+        installed: prev.is_some(),
         game_dir,
         files,
         notes: manifest.notes.clone(),
         options: manifest.options.clone(),
         tree: manifest.tree.clone(),
         selections: effective_selections(manifest, &settings.selections),
+        keep,
     })
 }
 

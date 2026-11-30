@@ -135,7 +135,7 @@ pub async fn apply(
             let _ = crate::keep::unpin_all(&game_dir, sel);
         }
         if let Ok(r) = &report {
-            st.cache_and_warm_shim(&settings.source_repo, r.tag.clone(), r.manifest.clone());
+            st.cache_and_warm_shim(&settings.source_repo, r.tag.clone(), r.manifest.clone(), wire);
         }
         report
             .map(|r| InstallView {

@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Result};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use crate::manifest::Manifest;
 use crate::state::InstalledState;
@@ -11,10 +12,13 @@ pub(super) const VANILLA_DIR: &str = ".phoenix-vanilla";
 pub(super) const USER_DIR: &str = ".phoenix-yours";
 pub(super) const CACHE_DIR: &str = ".phoenix-cache";
 pub(super) const BASE_CACHE_SUBDIR: &str = "base";
+pub(super) const PLACED_MARKER: &str = ".phoenix-placed";
 pub(super) const WINMM_ORIG: &str = "game/bin/win64/winmm_orig.dll";
 pub const GAME_SUBDIR: &str = "dota2_688f";
 const GAME_SUBDIR_MAX: usize = 64;
 pub const DISK_MARGIN: u64 = 512 * 1024 * 1024;
+
+pub(crate) static CACHE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubdirIssue {
@@ -96,8 +100,12 @@ pub fn target_of(base: &str, sub: Option<&str>) -> (String, String) {
     (prefix, target)
 }
 
+pub fn game_present_with_state(game_dir: &Path, installed: bool) -> bool {
+    installed || game_dir.join("game").join("dota").exists()
+}
+
 pub fn game_present(game_dir: &Path) -> bool {
-    game_dir.join("game").join("dota").exists() || InstalledState::load(game_dir).is_some()
+    game_present_with_state(game_dir, false) || InstalledState::load(game_dir).is_some()
 }
 
 pub fn pending_base_bytes(game_dir: &Path) -> u64 {
@@ -132,7 +140,7 @@ pub fn build_identity(game_dir: &Path, manifest: &Manifest) -> BuildIdentity {
     match std::fs::metadata(&local) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => BuildIdentity::Same,
         Err(_) => BuildIdentity::Unknown,
-        Ok(_) => match verify::sha256_file_cached(&local) {
+        Ok(md) => match verify::sha256_file_cached_meta(&local, md.len(), md.modified().ok(), 0, None) {
             Ok(h) if h == fe.sha256 => BuildIdentity::Same,
             Ok(_) => BuildIdentity::Foreign,
             Err(_) => BuildIdentity::Unknown,
@@ -178,7 +186,7 @@ pub fn free_space(dir: &Path) -> Option<u64> {
 
 pub(super) fn ensure_disk_space(need: u64, free: Option<u64>) -> Result<()> {
     let Some(free) = free else { return Ok(()) };
-    if free < need + DISK_MARGIN {
+    if free < need.saturating_add(DISK_MARGIN) {
         const ERROR_DISK_FULL: i32 = 112;
         return Err(anyhow::Error::new(std::io::Error::from_raw_os_error(ERROR_DISK_FULL))
             .context(format!(
@@ -199,15 +207,6 @@ pub(super) fn clear_dir_files(dir: &Path) {
         }
     }
     let _ = std::fs::remove_dir(dir);
-}
-
-pub(super) fn shim_cache_used(game_dir: &Path) -> bool {
-    let rd = match std::fs::read_dir(game_dir.join(CACHE_DIR)) {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
-        Err(_) => return true,
-    };
-    rd.flatten().any(|e| e.file_type().map(|t| t.is_file()).unwrap_or(true))
 }
 
 #[cfg(test)]
@@ -346,6 +345,7 @@ mod tests {
     fn disk_preflight_math() {
         assert!(ensure_disk_space(1_000, Some(10 * 1024 * 1024 * 1024)).is_ok());
         assert!(ensure_disk_space(u64::MAX / 2, None).is_ok());
+        assert!(ensure_disk_space(u64::MAX, Some(0)).is_err());
         let err = ensure_disk_space(2 * 1024 * 1024 * 1024, Some(1024 * 1024 * 1024)).unwrap_err();
         assert!(err.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some()));
         assert!(format!("{err:#}").contains("not enough free space"));

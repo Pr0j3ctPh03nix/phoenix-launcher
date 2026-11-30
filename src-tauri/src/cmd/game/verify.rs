@@ -10,7 +10,7 @@ use crate::install::{self, BaseAction, BaseStatus};
 use crate::manifest::Manifest;
 use crate::views::{CmdError, FileStateView, GameVerifyView};
 
-use super::manifests::{game_manifest, shim_manifest, shim_plan};
+use super::manifests::{game_manifest, shim_claimed_dests, shim_manifest, shim_plan};
 
 struct GamePreflight {
     settings: Settings,
@@ -114,12 +114,7 @@ pub async fn game_delete_extras(
         let settings = Settings::load();
         let dir = settings.resolve_game_dir().map_err(CmdError::from)?;
         let manifest = game_manifest(&settings).map_err(CmdError::from)?;
-        let mut claimed: HashSet<String> = manifest.files.iter().map(|f| f.dest.clone()).collect();
-        if let Some((_, dests)) = shim_plan(&settings, &dir) {
-            claimed.extend(dests);
-        } else if let Some(s) = crate::state::InstalledState::load(&dir) {
-            claimed.extend(s.files.into_iter().map(|f| f.dest));
-        }
+        let claimed = shim_claimed_dests(&st, &settings, &dir);
         install::delete_extras(&dir, &manifest, &claimed, &paths).map_err(CmdError::from)
     })
     .await
@@ -136,7 +131,7 @@ pub async fn phoenix_keep(
         let _op = st.begin_op("keep")?;
         let settings = Settings::load();
         let dir = settings.resolve_game_dir().map_err(CmdError::from)?;
-        let allowed: HashMap<String, String> = shim_manifest(&settings)
+        let allowed: HashMap<String, String> = shim_manifest(&st, &settings)
             .ok()
             .map(|m| {
                 engine::resolve(&m, &settings.selections)
@@ -170,23 +165,16 @@ pub async fn your_files(
         st.game_cancel.store(false, Ordering::Relaxed);
         let pf = game_preflight(false)?;
 
-        let mut claimed: HashSet<String> =
-            pf.manifest.files.iter().map(|f| f.dest.clone()).collect();
-        let shim = shim_plan(&pf.settings, &pf.dir);
+        let shim = shim_plan(&st, &pf.settings, &pf.dir);
         let phoenix_unknown = shim.is_none();
         let mut files: Vec<FileStateView> = Vec::new();
         let shim_dests: HashSet<String> = match shim {
             Some((shim_files, dests)) => {
                 files.extend(shim_files);
-                claimed.extend(dests.iter().cloned());
                 dests.into_iter().collect()
             }
             None => match crate::state::InstalledState::load(&pf.dir) {
-                Some(s) => {
-                    let dests: HashSet<String> = s.files.into_iter().map(|f| f.dest).collect();
-                    claimed.extend(dests.iter().cloned());
-                    dests
-                }
+                Some(s) => s.files.into_iter().map(|f| f.dest).collect(),
                 None => HashSet::new(),
             },
         };
@@ -208,7 +196,7 @@ pub async fn your_files(
         append_base_rows(&pf.manifest, &statuses, &mut files);
 
         let extras_truncated =
-            append_extras(&pf.dir, &pf.manifest, &claimed, &st.game_cancel, &mut files)?;
+            append_extras(&pf.dir, &pf.manifest, &shim_dests, &st.game_cancel, &mut files)?;
 
         let kept = files.iter().filter(|f| f.state == "kept").count() as u32;
         Ok(GameVerifyView {
@@ -250,9 +238,11 @@ pub async fn game_verify(
         let mut files: Vec<FileStateView> = Vec::new();
         append_base_rows(&pf.manifest, &statuses, &mut files);
 
-        let mut claimed: HashSet<String> =
-            pf.manifest.files.iter().map(|f| f.dest.clone()).collect();
-        let shim = shim_plan(&pf.settings, &pf.dir);
+        if st.game_cancel.load(Ordering::Relaxed) {
+            return Err(CmdError::from(anyhow::anyhow!(engine::Cancelled)));
+        }
+        let mut claimed: HashSet<String> = HashSet::new();
+        let shim = shim_plan(&st, &pf.settings, &pf.dir);
         let phoenix_unknown = shim.is_none();
         if let Some((shim_files, shim_dests)) = shim {
             claimed.extend(shim_dests);

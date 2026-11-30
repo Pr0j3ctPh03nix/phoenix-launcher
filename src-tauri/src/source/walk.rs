@@ -126,7 +126,9 @@ pub(super) fn open_one(
     let dl = dial(source);
     let release = dl.fetch_release(repo, tag)?;
     let release = match payload {
-        Payload::Game => engine::merged_game_release(dl.as_ref(), repo, release)?,
+        Payload::Game if !dl.content_addressed() => {
+            engine::merged_game_release(dl.as_ref(), repo, release)?
+        }
         _ => release,
     };
     Ok(Opened { key: source.url.clone(), dl, release })

@@ -57,12 +57,14 @@ pub struct FileStatus {
 pub struct CheckResult {
     pub tag: String,
     pub version: String,
+    pub installed: bool,
     pub game_dir: PathBuf,
     pub files: Vec<FileStatus>,
     pub notes: Option<String>,
     pub options: Vec<OptionEntry>,
     pub tree: Vec<TreeNode>,
     pub selections: BTreeMap<String, serde_json::Value>,
+    pub keep: crate::keep::KeepList,
 }
 
 impl CheckResult {

@@ -3,7 +3,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::engine;
 use crate::manifest::Manifest;
 
 const EXTRA_SCAN_CAP: usize = 200_000;
@@ -27,6 +26,17 @@ fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
     cancel.is_some_and(|c| c.load(Ordering::Relaxed))
 }
 
+fn is_phoenix_name(name: &str) -> bool {
+    name.len() >= 8 && name.as_bytes()[..8].eq_ignore_ascii_case(b".phoenix")
+}
+
+fn md_mtime(md: &std::fs::Metadata) -> Option<u64> {
+    md.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+}
+
 fn is_reparse_or_symlink(md: &std::fs::Metadata) -> bool {
     if md.file_type().is_symlink() {
         return true;
@@ -42,20 +52,44 @@ fn is_reparse_or_symlink(md: &std::fs::Metadata) -> bool {
     false
 }
 
-fn ignores_extra(ignore: &[String], path: &str) -> bool {
-    if ignore.is_empty() {
-        return false;
-    }
-    let lower = path.to_ascii_lowercase();
-    ignore.iter().any(|p| {
-        if let Some(ext) = p.strip_prefix("*.") {
-            path.rsplit_once('.').is_some_and(|(_, e)| e.eq_ignore_ascii_case(ext))
-        } else if p.ends_with('/') {
-            lower.starts_with(&p.to_ascii_lowercase())
-        } else {
-            path.eq_ignore_ascii_case(p)
+struct IgnoreRules {
+    exact: HashSet<String>,
+    prefixes: Vec<String>,
+    suffixes: Vec<String>,
+}
+
+impl IgnoreRules {
+    fn new(ignore: &[String]) -> Self {
+        let mut exact = HashSet::new();
+        let mut prefixes = Vec::new();
+        let mut suffixes = Vec::new();
+        for p in ignore {
+            if let Some(ext) = p.strip_prefix("*.") {
+                suffixes.push(format!(".{}", ext.to_ascii_lowercase()));
+            } else if p.ends_with('/') {
+                prefixes.push(p.to_ascii_lowercase());
+            } else {
+                exact.insert(p.to_ascii_lowercase());
+            }
         }
-    })
+        Self { exact, prefixes, suffixes }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.exact.is_empty() && self.prefixes.is_empty() && self.suffixes.is_empty()
+    }
+
+    fn matches_dir(&self, lower: &str) -> bool {
+        self.prefixes
+            .iter()
+            .any(|p| lower.starts_with(p.as_str()) || p.strip_suffix('/') == Some(lower))
+    }
+
+    fn matches_file(&self, lower: &str) -> bool {
+        self.exact.contains(lower)
+            || self.prefixes.iter().any(|p| lower.starts_with(p.as_str()))
+            || self.suffixes.iter().any(|s| lower.ends_with(s.as_str()))
+    }
 }
 
 pub fn scan_extras(
@@ -64,8 +98,8 @@ pub fn scan_extras(
     claimed: &HashSet<String>,
     cancel: Option<&AtomicBool>,
 ) -> (Vec<ExtraEntry>, ExtrasEnd) {
-    let entries = engine::resolve(manifest, &Default::default());
-    let mut known: HashSet<String> = entries.iter().map(|f| f.dest.to_ascii_lowercase()).collect();
+    let mut known: HashSet<String> = HashSet::with_capacity(manifest.files.len() + claimed.len());
+    known.extend(manifest.files.iter().map(|f| f.dest.to_ascii_lowercase()));
     known.extend(claimed.iter().map(|s| s.to_ascii_lowercase()));
     let mut dirs: HashSet<String> = HashSet::from([String::new()]);
     for dest in &known {
@@ -78,6 +112,7 @@ pub fn scan_extras(
         }
     }
 
+    let ignore = IgnoreRules::new(&manifest.ignore);
     let mut out = Vec::new();
     let mut budget = EXTRA_SCAN_CAP;
     let mut truncated = false;
@@ -103,7 +138,7 @@ pub fn scan_extras(
             budget -= 1;
             let name = e.file_name();
             let Some(name) = name.to_str() else { continue };
-            if name.to_ascii_lowercase().starts_with(".phoenix") {
+            if is_phoenix_name(name) {
                 continue;
             }
             let Ok(md) = e.metadata() else { continue };
@@ -112,27 +147,28 @@ pub fn scan_extras(
             }
             let child = if rel.is_empty() { name.to_string() } else { format!("{rel}/{name}") };
             let child_lower = child.to_ascii_lowercase();
-            let mtime = md
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs());
             if md.is_dir() {
                 if dirs.contains(&child_lower) {
                     stack.push(child);
-                } else if !ignores_extra(&manifest.ignore, &format!("{child}/")) {
-                    let (files, size, end) = summarize_dir(&e.path(), &mut budget, cancel);
+                } else if !ignore.matches_dir(&child_lower) {
+                    let (files, size, end) =
+                        summarize_dir(&e.path(), &child_lower, &ignore, &mut budget, cancel);
                     match end {
                         ExtrasEnd::Cancelled => return (out, ExtrasEnd::Cancelled),
                         ExtrasEnd::Capped => truncated = true,
                         ExtrasEnd::Complete => {}
                     }
                     if files > 0 {
-                        out.push(ExtraEntry { path: child, size, mtime, files });
+                        out.push(ExtraEntry { path: child, size, mtime: md_mtime(&md), files });
                     }
                 }
-            } else if !known.contains(&child_lower) && !ignores_extra(&manifest.ignore, &child) {
-                out.push(ExtraEntry { path: child, size: md.len(), mtime, files: 0 });
+            } else if !known.contains(&child_lower) && !ignore.matches_file(&child_lower) {
+                out.push(ExtraEntry {
+                    path: child,
+                    size: md.len(),
+                    mtime: md_mtime(&md),
+                    files: 0,
+                });
             }
         }
     }
@@ -142,12 +178,15 @@ pub fn scan_extras(
 
 fn summarize_dir(
     dir: &Path,
+    rel_lower: &str,
+    ignore: &IgnoreRules,
     budget: &mut usize,
     cancel: Option<&AtomicBool>,
 ) -> (u32, u64, ExtrasEnd) {
     let (mut files, mut size) = (0u32, 0u64);
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
+    let check_ignore = !ignore.is_empty();
+    let mut stack = vec![(dir.to_path_buf(), rel_lower.to_string())];
+    while let Some((d, cur_lower)) = stack.pop() {
         if is_cancelled(cancel) {
             return (files, size, ExtrasEnd::Cancelled);
         }
@@ -163,19 +202,58 @@ fn summarize_dir(
                 return (files, size, ExtrasEnd::Capped);
             }
             *budget -= 1;
+            let raw_name = e.file_name();
+            let name = raw_name.to_str();
+            if name.is_some_and(is_phoenix_name) {
+                continue;
+            }
             let Ok(md) = e.metadata() else { continue };
             if is_reparse_or_symlink(&md) {
                 continue;
             }
-            if md.is_dir() {
-                stack.push(e.path());
+            let sub_lower = if check_ignore {
+                match name {
+                    Some(n) if cur_lower.is_empty() => Some(n.to_ascii_lowercase()),
+                    Some(n) => Some(format!("{cur_lower}/{}", n.to_ascii_lowercase())),
+                    None => None,
+                }
             } else {
+                None
+            };
+            if md.is_dir() {
+                if sub_lower.as_deref().is_some_and(|p| ignore.matches_dir(p)) {
+                    continue;
+                }
+                stack.push((e.path(), sub_lower.unwrap_or_default()));
+            } else {
+                if sub_lower.as_deref().is_some_and(|p| ignore.matches_file(p)) {
+                    continue;
+                }
                 files += 1;
                 size += md.len();
             }
         }
     }
     (files, size, ExtrasEnd::Complete)
+}
+
+fn remove_file_clearing_readonly(target: &Path, md: &std::fs::Metadata) -> Result<()> {
+    match std::fs::remove_file(target) {
+        Ok(()) => Ok(()),
+        Err(err)
+            if err.kind() == std::io::ErrorKind::PermissionDenied
+                && !md.is_dir()
+                && md.permissions().readonly() =>
+        {
+            let mut perm = md.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            perm.set_readonly(false);
+            std::fs::set_permissions(target, perm)
+                .with_context(|| format!("clearing read-only on {}", target.display()))?;
+            std::fs::remove_file(target).with_context(|| format!("removing {}", target.display()))
+        }
+        Err(err) => Err(err).with_context(|| format!("removing {}", target.display())),
+    }
 }
 
 pub fn delete_extras(
@@ -185,11 +263,11 @@ pub fn delete_extras(
     paths: &[String],
 ) -> Result<u32> {
     let (extras, _) = scan_extras(game_dir, manifest, claimed, None);
-    let legal: HashMap<String, &ExtraEntry> =
+    let mut legal: HashMap<String, &ExtraEntry> =
         extras.iter().map(|e| (e.path.to_ascii_lowercase(), e)).collect();
     let mut removed = 0;
     for p in paths {
-        let Some(e) = legal.get(&p.to_ascii_lowercase()) else { continue };
+        let Some(e) = legal.remove(&p.to_ascii_lowercase()) else { continue };
         let target = game_dir.join(&e.path);
         let md = std::fs::symlink_metadata(&target)
             .with_context(|| format!("reading {}", target.display()))?;
@@ -200,8 +278,7 @@ pub fn delete_extras(
             std::fs::remove_dir_all(&target)
                 .with_context(|| format!("removing {}", target.display()))?;
         } else {
-            std::fs::remove_file(&target)
-                .with_context(|| format!("removing {}", target.display()))?;
+            remove_file_clearing_readonly(&target, &md)?;
         }
         removed += 1;
     }
@@ -211,6 +288,16 @@ pub fn delete_extras(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ignores_extra(ignore: &[String], path: &str) -> bool {
+        let rules = IgnoreRules::new(ignore);
+        let lower = path.to_ascii_lowercase();
+        if let Some(dir) = lower.strip_suffix('/') {
+            rules.matches_dir(dir)
+        } else {
+            rules.matches_file(&lower)
+        }
+    }
 
     #[test]
     fn the_ignore_list_quiets_exactly_three_shapes() {
@@ -266,6 +353,50 @@ mod tests {
     }
 
     #[test]
+    fn delete_extras_handles_duplicates_case_aliases_and_readonly_files() {
+        let dir = super::super::testutil::tempdir("extras-dup-ro");
+        let m_json = serde_json::json!({
+            "schema": 2,
+            "version": "1.0.0",
+            "files": [
+                super::super::testutil::file_json("a.vpk", "game/dota/a.vpk", b"a"),
+            ],
+            "ignore": ["*.log", "custom/ignored/"]
+        })
+        .to_string();
+        let manifest = Manifest::parse(m_json.as_bytes()).unwrap();
+
+        std::fs::create_dir_all(dir.join("game/dota")).unwrap();
+        std::fs::write(dir.join("game/dota/a.vpk"), b"a").unwrap();
+        let ro = dir.join("game/dota/ReadOnly.txt");
+        std::fs::write(&ro, b"ro").unwrap();
+        let mut perm = std::fs::metadata(&ro).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(&ro, perm).unwrap();
+
+        std::fs::create_dir_all(dir.join("custom/ignored")).unwrap();
+        std::fs::write(dir.join("custom/ignored/x.txt"), b"x").unwrap();
+        std::fs::write(dir.join("custom/debug.LOG"), b"log").unwrap();
+
+        let claimed: HashSet<String> = HashSet::new();
+        let (extras, end) = scan_extras(&dir, &manifest, &claimed, None);
+        assert_eq!(end, ExtrasEnd::Complete);
+        assert_eq!(extras.len(), 1, "custom/ only had ignored files: {extras:?}");
+        assert_eq!(extras[0].path, "game/dota/ReadOnly.txt");
+
+        let n = delete_extras(
+            &dir,
+            &manifest,
+            &claimed,
+            &["game/dota/readonly.txt".into(), "game/dota/ReadOnly.txt".into()],
+        )
+        .unwrap();
+        assert_eq!(n, 1);
+        assert!(!ro.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn summarize_dir_stops_on_budget_and_cancel() {
         let dir = super::super::testutil::tempdir("extras-summarize-budget");
         std::fs::create_dir_all(dir.join("a")).unwrap();
@@ -273,14 +404,15 @@ mod tests {
         std::fs::write(dir.join("a/1.txt"), b"1").unwrap();
         std::fs::write(dir.join("b/2.txt"), b"22").unwrap();
 
+        let empty_ignore = IgnoreRules::new(&[]);
         let mut budget = 1usize;
-        let (_, _, end) = summarize_dir(&dir, &mut budget, None);
+        let (_, _, end) = summarize_dir(&dir, "", &empty_ignore, &mut budget, None);
         assert_eq!(end, ExtrasEnd::Capped);
         assert_eq!(budget, 0);
 
         let cancel = AtomicBool::new(true);
         let mut budget = 100usize;
-        let (_, _, end) = summarize_dir(&dir, &mut budget, Some(&cancel));
+        let (_, _, end) = summarize_dir(&dir, "", &empty_ignore, &mut budget, Some(&cancel));
         assert_eq!(end, ExtrasEnd::Cancelled);
         let _ = std::fs::remove_dir_all(&dir);
     }

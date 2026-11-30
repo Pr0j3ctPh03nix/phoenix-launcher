@@ -6,7 +6,7 @@ use crate::downloader::{ChunkProgress, Downloader, Release};
 use crate::manifest::Manifest;
 
 use super::check::{resolve, Target};
-use super::fs::{ensure_dir_writable, exe_path, sibling, swap};
+use super::fs::{exe_path, sibling, swap};
 
 pub struct Staged {
     exe: PathBuf,
@@ -34,9 +34,6 @@ fn fetch_verified_at(
     manifest: Option<&Manifest>,
     progress: ChunkProgress,
 ) -> Result<Staged> {
-    let dir = exe.parent().context("the launcher executable has no parent directory")?;
-    ensure_dir_writable(dir)?;
-
     let Target { asset, sha256: expected, size: expected_size } = resolve(dl, release, manifest)?;
 
     let new = sibling(exe, ".new.exe");

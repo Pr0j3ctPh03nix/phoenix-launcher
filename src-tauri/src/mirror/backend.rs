@@ -1,20 +1,18 @@
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use anyhow::{Context, Result};
+use serde::Deserialize;
 
 use crate::downloader::{Asset, ChunkProgress, Downloader, NetKind, Release};
-use crate::manifest::Manifest;
-use crate::transport::{
-    self, make_agent, read_limited, redact_fetch_error, Schemes, UA,
-};
+use crate::transport::{self, read_limited, redact_fetch_error, Schemes, UA};
 use crate::trust::Payload;
 
 use super::layout::{blob_url, doc_url, is_content_hash, sig_name, sig_text, tag_of};
 
-const DL_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const DL_IO_TIMEOUT: Duration = Duration::from_secs(30);
-const DL_POOL_PER_HOST: usize = 12;
+#[derive(Deserialize)]
+struct ManifestVersion {
+    version: String,
+}
 
 pub struct Mirror {
     base: String,
@@ -33,7 +31,7 @@ impl Mirror {
         Self {
             base: base.trim_end_matches('/').to_string(),
             payload: payload.id(),
-            agent: download_agent(),
+            agent: transport::download_agent(),
             docs: Mutex::new(None),
         }
     }
@@ -88,10 +86,6 @@ impl Mirror {
     }
 }
 
-fn download_agent() -> ureq::Agent {
-    make_agent(DL_CONNECT_TIMEOUT, DL_IO_TIMEOUT, DL_POOL_PER_HOST, false)
-}
-
 impl Downloader for Mirror {
     fn content_addressed(&self) -> bool {
         true
@@ -99,7 +93,9 @@ impl Downloader for Mirror {
 
     fn fetch_release(&self, _repo: &str, tag: Option<&str>) -> Result<Release> {
         let docs = self.documents()?;
-        let version = Manifest::parse(&docs.manifest)?.version;
+        let version = serde_json::from_slice::<ManifestVersion>(&docs.manifest)
+            .context("reading manifest version")?
+            .version;
         let tag_name = tag_of(&version);
         if let Some(want) = tag {
             if want != tag_name {
@@ -398,7 +394,7 @@ mod tests {
         let content = b"the payload bytes, over plain HTTP".to_vec();
         let hash = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&content));
         let doc = format!(
-            r#"{{"schema":2,"payload_id":"mod","version":"1.4.2","files":[{{"name":"a.bin","dest":"game/a.bin","sha256":"{hash}","size":{}}}]}}"#,
+            r#"{{"schema":2,"payload_id":"mod","serial":1,"version":"1.4.2","files":[{{"name":"a.bin","dest":"game/a.bin","sha256":"{hash}","size":{}}}]}}"#,
             content.len()
         )
         .into_bytes();

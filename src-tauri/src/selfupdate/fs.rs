@@ -18,7 +18,13 @@ pub(super) fn sibling(exe: &Path, suffix: &str) -> PathBuf {
     exe.with_file_name(name)
 }
 
-pub(super) fn ensure_dir_writable(dir: &Path) -> Result<()> {
+pub fn ensure_exe_dir_writable() -> Result<()> {
+    let exe = exe_path()?;
+    let dir = exe.parent().context("the launcher executable has no parent directory")?;
+    ensure_dir_writable(dir)
+}
+
+fn ensure_dir_writable(dir: &Path) -> Result<()> {
     let probe = dir.join(".phoenix-update-probe");
     std::fs::write(&probe, b"")
         .with_context(|| format!("cannot write next to the launcher in {}", dir.display()))?;
@@ -59,15 +65,18 @@ fn old_files(exe: &Path) -> Vec<PathBuf> {
     let (Some(dir), Some(stem)) = (exe.parent(), exe.file_stem().and_then(|s| s.to_str())) else {
         return Vec::new();
     };
-    let prefix = format!("{stem}.old");
+    let prefix = format!("{}.old", stem.to_ascii_lowercase());
     let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
     rd.filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| {
-            p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe"))
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with(&prefix))
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                let lower = n.to_ascii_lowercase();
+                lower
+                    .strip_prefix(&prefix)
+                    .and_then(|s| s.strip_suffix(".exe"))
+                    .is_some_and(|digits| digits.bytes().all(|b| b.is_ascii_digit()))
+            })
         })
         .collect()
 }
@@ -133,7 +142,10 @@ mod tests {
         for n in [
             "phoenix-launcher.exe",
             "phoenix-launcher.old.exe",
+            "PHOENIX-LAUNCHER.OLD2.EXE",
             "phoenix-launcher.old3.exe",
+            "phoenix-launcher.old-custom.exe",
+            "phoenix-launcher.older.exe",
             "phoenix-launcher.new.exe",
             "phoenix-launcher.old.txt",
             "other.old.exe",
@@ -143,7 +155,10 @@ mod tests {
         let mut found: Vec<String> =
             old_files(&exe).iter().map(|p| p.file_name().unwrap().to_string_lossy().into()).collect();
         found.sort();
-        assert_eq!(found, ["phoenix-launcher.old.exe", "phoenix-launcher.old3.exe"]);
+        assert_eq!(
+            found,
+            ["PHOENIX-LAUNCHER.OLD2.EXE", "phoenix-launcher.old.exe", "phoenix-launcher.old3.exe"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

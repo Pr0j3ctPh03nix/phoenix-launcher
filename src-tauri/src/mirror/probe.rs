@@ -7,7 +7,11 @@ use crate::transport::{
 };
 use crate::trust::Payload;
 
-use super::layout::{blob_url, doc_url, is_content_hash, probe_agent, short_fetch, tag_of};
+use super::layout::{
+    blob_url, doc_url, is_content_hash, probe_agent, short_fetch, sig_name, sig_text, tag_of,
+};
+
+const TAG_MAX: usize = 64;
 
 fn fetch_probe_manifest(
     agent: &ureq::Agent,
@@ -21,8 +25,24 @@ fn fetch_probe_manifest(
     .map_err(|e| format!("{}: {}", crate::engine::MANIFEST_ASSET, short_fetch(e)))?;
     let doc = read_limited(resp.into_reader(), crate::trust::MAX_DOC_BYTES, "the document")
         .map_err(|e| format!("{}: {e}", crate::engine::MANIFEST_ASSET))?;
-    Manifest::parse(&doc)
-        .map_err(|e| format!("{} is not readable: {e:#}", crate::engine::MANIFEST_ASSET))
+
+    let sig_asset = sig_name(crate::engine::MANIFEST_ASSET);
+    let sig_url = doc_url(base, payload.id(), &sig_asset);
+    let sig_resp = transport::fetch(agent, &sig_url, Schemes::HttpOrHttps, |req, _same_origin| {
+        req.set("User-Agent", UA)
+    })
+    .map_err(|e| format!("{sig_asset}: {}", short_fetch(e)))?;
+    let sig_bytes = read_limited(sig_resp.into_reader(), crate::trust::MAX_SIG_BYTES, "the signature")
+        .map_err(|e| format!("{sig_asset}: {e}"))?;
+    let sig = sig_text(sig_bytes).map_err(|e| format!("{sig_asset}: {e}"))?;
+    crate::trust::verify(&doc, &sig)
+        .map_err(|e| format!("{} failed verification: {e}", crate::engine::MANIFEST_ASSET))?;
+
+    let manifest = Manifest::parse(&doc)
+        .map_err(|e| format!("{} is not readable: {e:#}", crate::engine::MANIFEST_ASSET))?;
+    crate::trust::accept(payload, &manifest, 0)
+        .map_err(|e| format!("{} refused: {e}", crate::engine::MANIFEST_ASSET))?;
+    Ok(manifest)
 }
 
 pub fn probe(base: &str, payload: Payload, now: u64) -> Measured {
@@ -35,7 +55,7 @@ pub fn probe(base: &str, payload: Payload, now: u64) -> Measured {
         Err(why) => return Measured::failed(now, short_reason(why)),
     };
     m.latency_ms = Some(started.elapsed().as_millis() as u64);
-    m.tag = Some(tag_of(&manifest.version));
+    m.tag = Some(tag_of(&manifest.version).chars().take(TAG_MAX).collect());
 
     let Some(sha256) = probe_blob(&manifest) else {
         m.error = Some("the release carries no blob to test".to_string());
@@ -78,7 +98,7 @@ mod tests {
 
     fn manifest_doc(files: &str, bundles: &str) -> String {
         format!(
-            r#"{{"schema":3,"payload_id":"mod","version":"1.4.2","files":[{files}],"bundles":[{bundles}]}}"#
+            r#"{{"schema":3,"payload_id":"mod","serial":1,"version":"1.4.2","files":[{files}],"bundles":[{bundles}]}}"#
         )
     }
 
@@ -100,6 +120,7 @@ mod tests {
                      "psha256":"{bundle}","size":65536,"members":["{member}"]}}"#
             ),
         );
+        let sig = crate::trust::testing::test_sig(doc.as_bytes()).into_bytes();
         let packed: Vec<u8> = (0..40960u32).map(|i| i as u8).collect();
         let (bundle_path, loose_path) =
             (leak(format!("/mod/blobs/{bundle}")), leak(format!("/mod/blobs/{loose}")));
@@ -107,6 +128,7 @@ mod tests {
         let server = TestServer::start(move |_port| {
             let mut routes = std::collections::HashMap::new();
             routes.insert("/mod/manifest.json", Canned::body(doc.into_bytes()));
+            routes.insert("/mod/manifest.json.minisig", Canned::body(sig));
             routes.insert(bundle_path, Canned::body(body));
             routes.insert(loose_path, Canned::body(b"twenty-four bytes, here.".to_vec()));
             routes
@@ -144,11 +166,13 @@ mod tests {
                      "psha256":"{bundle}","size":65536,"members":["{member}"]}}"#
             ),
         );
+        let sig = crate::trust::testing::test_sig(doc.as_bytes()).into_bytes();
         let (bundle_path, loose_path) =
             (leak(format!("/mod/blobs/{bundle}")), leak(format!("/mod/blobs/{loose}")));
         let server = TestServer::start(move |_port| {
             let mut routes = std::collections::HashMap::new();
             routes.insert("/mod/manifest.json", Canned::body(doc.into_bytes()));
+            routes.insert("/mod/manifest.json.minisig", Canned::body(sig));
             routes.insert(bundle_path, Canned::body(vec![7u8; 40960]));
             routes.insert(loose_path, Canned::body(b"twenty-four bytes, here.".to_vec()));
             routes
@@ -218,9 +242,11 @@ mod tests {
             ),
             "",
         );
+        let sig = crate::trust::testing::test_sig(doc.as_bytes()).into_bytes();
         let server = TestServer::start(move |_port| {
             let mut routes = std::collections::HashMap::new();
             routes.insert("/mod/manifest.json", Canned::body(doc.clone().into_bytes()));
+            routes.insert("/mod/manifest.json.minisig", Canned::body(sig));
             routes
         });
 
@@ -235,5 +261,49 @@ mod tests {
         );
         assert!(!why.contains(&junk), "and the host's own text is not what it is made of");
         assert!(why.contains("is not readable"), "it still says what went wrong: {why}");
+    }
+
+    #[test]
+    fn an_unsigned_or_forged_manifest_fails_the_probe() {
+        use crate::test_http::{Canned, TestServer};
+        let loose = "d".repeat(64);
+        let doc = manifest_doc(
+            &format!(r#"{{"name":"a.vpk","dest":"game/a.vpk","sha256":"{loose}","size":4}}"#),
+            "",
+        );
+        let unsigned_doc = doc.clone();
+        let unsigned_srv = TestServer::start(move |_port| {
+            let mut routes = std::collections::HashMap::new();
+            routes.insert("/mod/manifest.json", Canned::body(unsigned_doc.into_bytes()));
+            routes
+        });
+        let m = probe(&format!("http://127.0.0.1:{}", unsigned_srv.port), Payload::Mod, 1_000);
+        assert!(!m.healthy());
+        assert!(m.tag.is_none());
+
+        let bad_sig = crate::trust::testing::test_sig(b"other").into_bytes();
+        let forged_doc = doc.clone();
+        let forged_srv = TestServer::start(move |_port| {
+            let mut routes = std::collections::HashMap::new();
+            routes.insert("/mod/manifest.json", Canned::body(forged_doc.into_bytes()));
+            routes.insert("/mod/manifest.json.minisig", Canned::body(bad_sig));
+            routes
+        });
+        let m = probe(&format!("http://127.0.0.1:{}", forged_srv.port), Payload::Mod, 1_000);
+        assert!(!m.healthy());
+        assert!(m.tag.is_none());
+        assert!(m.error.as_deref().is_some_and(|e| e.contains("failed verification")));
+
+        let wrong_payload = doc.replace(r#""payload_id":"mod""#, r#""payload_id":"game""#);
+        let wrong_sig = crate::trust::testing::test_sig(wrong_payload.as_bytes()).into_bytes();
+        let wrong_srv = TestServer::start(move |_port| {
+            let mut routes = std::collections::HashMap::new();
+            routes.insert("/mod/manifest.json", Canned::body(wrong_payload.into_bytes()));
+            routes.insert("/mod/manifest.json.minisig", Canned::body(wrong_sig));
+            routes
+        });
+        let m = probe(&format!("http://127.0.0.1:{}", wrong_srv.port), Payload::Mod, 1_000);
+        assert!(!m.healthy());
+        assert!(m.tag.is_none());
     }
 }

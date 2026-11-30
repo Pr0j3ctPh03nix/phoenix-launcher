@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use super::acquire::{acq_cached, build_acqs, costs_of, obtain_all_tagged, Acq};
+use super::acquire::{build_acqs, costs_of, obtain_all_tagged, Acq, CacheIndex, DL_WORKERS};
 use super::paths::{
     clear_dir_files, ensure_disk_space, free_space, probe_writable, BASE_CACHE_SUBDIR, CACHE_DIR,
     VANILLA_DIR,
@@ -105,23 +105,41 @@ pub fn base_plan_of(
     cancel: Option<&AtomicBool>,
     only: Option<&HashSet<String>>,
 ) -> Result<Vec<BaseStatus>> {
-    let entries = engine::resolve(manifest, &Default::default());
-    let entries: Vec<_> = match only {
-        Some(want) => entries.into_iter().filter(|f| want.contains(&f.dest)).collect(),
-        None => entries,
+    let cancelled = || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
+    if cancelled() {
+        return Err(anyhow!(engine::Cancelled));
+    }
+    if only.is_some_and(HashSet::is_empty) {
+        return Ok(Vec::new());
+    }
+    let resolved_storage;
+    let entries: Vec<&FileEntry> = if manifest.options.is_empty() {
+        match only {
+            Some(want) => manifest.files.iter().filter(|f| want.contains(&f.dest)).collect(),
+            None => manifest.files.iter().collect(),
+        }
+    } else {
+        resolved_storage = engine::resolve(manifest, &Default::default());
+        match only {
+            Some(want) => resolved_storage.iter().filter(|f| want.contains(&f.dest)).collect(),
+            None => resolved_storage.iter().collect(),
+        }
     };
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
     let shim_managed: HashSet<String> = InstalledState::load(game_dir)
         .map(|s| s.files.into_iter().map(|f| f.dest).collect())
         .unwrap_or_default();
     let keep = KeepList::load(game_dir);
     let vanilla_root = game_dir.join(VANILLA_DIR);
+    let has_vanilla = vanilla_root.exists();
     let total = entries.len() as u64;
 
     let slots: Mutex<Vec<Option<BaseStatus>>> =
         Mutex::new((0..entries.len()).map(|_| None).collect());
     let next = AtomicUsize::new(0);
     let done = AtomicU64::new(0);
-    let cancelled = || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
     std::thread::scope(|s| {
         for _ in 0..hash_workers().min(entries.len().max(1)) {
             s.spawn(|| loop {
@@ -132,7 +150,7 @@ pub fn base_plan_of(
                 if i >= entries.len() {
                     return;
                 }
-                let fe = &entries[i];
+                let fe = entries[i];
                 let tick = |read: u64| {
                     if let Some(p) = progress {
                         p(engine::OpProgress {
@@ -148,7 +166,8 @@ pub fn base_plan_of(
                     }
                 };
                 let on_read: Option<&dyn Fn(u64)> = progress.map(|_| &tick as &dyn Fn(u64));
-                let st = plan_one(game_dir, &vanilla_root, &shim_managed, &keep, fe, on_read);
+                let st =
+                    plan_one(game_dir, &vanilla_root, has_vanilla, &shim_managed, &keep, fe, on_read);
                 let d = done.fetch_add(1, Ordering::Relaxed) + 1;
                 if let Some(p) = progress {
                     if d.is_multiple_of(PLAN_GRAIN) || d == total {
@@ -179,21 +198,55 @@ pub fn base_plan_of(
         .collect())
 }
 
-pub fn base_target(
+fn base_target_path(
     game_dir: &Path,
     vanilla_root: &Path,
+    has_vanilla: bool,
     shim_managed: &HashSet<String>,
     dest: &str,
-) -> (PathBuf, bool) {
-    let live = game_dir.join(dest);
-    let vanilla = vanilla_root.join(dest);
+) -> PathBuf {
     if shim_managed.contains(dest) {
-        let exists = vanilla.exists();
-        (vanilla, exists)
-    } else if !live.exists() && vanilla.exists() {
-        (vanilla, true)
-    } else {
-        (live, true)
+        return vanilla_root.join(dest);
+    }
+    let live = game_dir.join(dest);
+    if has_vanilla && !live.exists() {
+        let vanilla = vanilla_root.join(dest);
+        if vanilla.exists() {
+            return vanilla;
+        }
+    }
+    live
+}
+
+fn resolve_target_meta(
+    game_dir: &Path,
+    vanilla_root: &Path,
+    has_vanilla: bool,
+    shim_managed: &HashSet<String>,
+    dest: &str,
+) -> (PathBuf, Option<std::io::Result<std::fs::Metadata>>) {
+    if shim_managed.contains(dest) {
+        let vanilla = vanilla_root.join(dest);
+        if !has_vanilla {
+            return (vanilla, None);
+        }
+        return match std::fs::metadata(&vanilla) {
+            Ok(md) => (vanilla, Some(Ok(md))),
+            Err(_) => (vanilla, None),
+        };
+    }
+    let live = game_dir.join(dest);
+    match std::fs::metadata(&live) {
+        Ok(md) => (live, Some(Ok(md))),
+        Err(e) => {
+            if has_vanilla {
+                let vanilla = vanilla_root.join(dest);
+                if let Ok(md) = std::fs::metadata(&vanilla) {
+                    return (vanilla, Some(Ok(md)));
+                }
+            }
+            (live, Some(Err(e)))
+        }
     }
 }
 
@@ -202,54 +255,54 @@ pub fn base_paths(game_dir: &Path) -> impl Fn(&str) -> PathBuf + '_ {
         .map(|s| s.files.into_iter().map(|f| f.dest).collect())
         .unwrap_or_default();
     let vanilla_root = game_dir.join(VANILLA_DIR);
-    move |dest| base_target(game_dir, &vanilla_root, &shim_managed, dest).0
+    let has_vanilla = vanilla_root.exists();
+    move |dest| base_target_path(game_dir, &vanilla_root, has_vanilla, &shim_managed, dest)
 }
 
 fn plan_one(
     game_dir: &Path,
     vanilla_root: &Path,
+    has_vanilla: bool,
     shim_managed: &HashSet<String>,
     keep: &KeepList,
     fe: &FileEntry,
     on_read: Option<&dyn Fn(u64)>,
 ) -> BaseStatus {
-    let (target, checkable) = base_target(game_dir, vanilla_root, shim_managed, &fe.dest);
+    let (target, meta) =
+        resolve_target_meta(game_dir, vanilla_root, has_vanilla, shim_managed, &fe.dest);
     let pinned = keep.files.contains_key(&fe.dest);
     let mut local_size = None;
     let mut mtime = None;
     let mut superseded = false;
 
-    let action = if !checkable {
-        BaseAction::Skipped
-    } else {
-        match std::fs::metadata(&target) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BaseAction::Missing,
-            Err(_) => BaseAction::Unreadable,
-            Ok(md) => {
-                local_size = Some(md.len());
-                mtime = md
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs());
-                if md.len() != fe.size && !pinned {
-                    BaseAction::Differs
+    let action = match meta {
+        None => BaseAction::Skipped,
+        Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => BaseAction::Missing,
+        Some(Err(_)) => BaseAction::Unreadable,
+        Some(Ok(md)) => {
+            let size = md.len();
+            let modified = md.modified().ok();
+            local_size = Some(size);
+            mtime = modified
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs());
+            if size != fe.size && !pinned {
+                BaseAction::Differs
+            } else {
+                let (every, cb) = if fe.size >= BIG_FILE_BYTES {
+                    (BIG_FILE_TICK_BYTES, on_read)
                 } else {
-                    let (every, cb) = if fe.size >= BIG_FILE_BYTES {
-                        (BIG_FILE_TICK_BYTES, on_read)
-                    } else {
-                        (0, None)
-                    };
-                    match verify::sha256_file_cached_with(&target, every, cb) {
-                        Ok(h) if h == fe.sha256 => BaseAction::UpToDate,
-                        Ok(h) if keep.is_kept(&fe.dest, &h, Some(&fe.sha256)) => BaseAction::Kept,
-                        Ok(h) if keep.superseded(&fe.dest, &h, Some(&fe.sha256)) => {
-                            superseded = true;
-                            BaseAction::Differs
-                        }
-                        Ok(_) => BaseAction::Differs,
-                        Err(_) => BaseAction::Unreadable,
+                    (0, None)
+                };
+                match verify::sha256_file_cached_meta(&target, size, modified, every, cb) {
+                    Ok(h) if h == fe.sha256 => BaseAction::UpToDate,
+                    Ok(h) if keep.is_kept(&fe.dest, &h, Some(&fe.sha256)) => BaseAction::Kept,
+                    Ok(h) if keep.superseded(&fe.dest, &h, Some(&fe.sha256)) => {
+                        superseded = true;
+                        BaseAction::Differs
                     }
+                    Ok(_) => BaseAction::Differs,
+                    Err(_) => BaseAction::Unreadable,
                 }
             }
         }
@@ -257,8 +310,13 @@ fn plan_one(
     BaseStatus { action, entry: fe.clone(), local_size, mtime, superseded, target }
 }
 
+#[cfg(test)]
 pub fn base_cached(game_dir: &Path, manifest: &Manifest, statuses: &[BaseStatus]) -> u64 {
     let cache = game_dir.join(CACHE_DIR).join(BASE_CACHE_SUBDIR);
+    let index = CacheIndex::scan(&cache);
+    if index.is_empty() {
+        return 0;
+    }
     let writes: Vec<&FileEntry> = statuses
         .iter()
         .filter(|s| s.action.writes())
@@ -270,7 +328,32 @@ pub fn base_cached(game_dir: &Path, manifest: &Manifest, statuses: &[BaseStatus]
     ) else {
         return 0;
     };
-    acqs.iter().map(|acq| acq_cached(&cache, acq)).sum()
+    acqs.iter().map(|acq| index.acq_cached(acq)).sum()
+}
+
+pub fn base_plan_costs(
+    game_dir: &Path,
+    manifest: &Manifest,
+    statuses: &[BaseStatus],
+) -> Result<(u64, u64, u64, u64)> {
+    let acqs = build_acqs(
+        &manifest.bundles,
+        statuses
+            .iter()
+            .filter(|s| s.action.writes())
+            .map(|s| (s.entry.name.as_deref(), s.entry.sha256.as_str(), s.entry.size)),
+    )?;
+    let (wire, disk, _) = costs_of(&acqs);
+    let cache = game_dir.join(CACHE_DIR).join(BASE_CACHE_SUBDIR);
+    let index = CacheIndex::scan(&cache);
+    let cached: u64 = acqs.iter().map(|acq| index.acq_cached(acq)).sum();
+    let overwritten: u64 = statuses
+        .iter()
+        .filter(|s| s.action.writes())
+        .filter_map(|s| s.local_size)
+        .fold(0u64, u64::saturating_add);
+    let need = net_disk_need(&index, &acqs, overwritten);
+    Ok((wire, disk, need, cached))
 }
 
 fn hash_workers() -> usize {
@@ -302,6 +385,7 @@ fn place_base_files(cache: &Path, to_write: &[(&FileEntry, &Path)]) -> Result<(u
     for &(fe, target) in to_write {
         takers.entry(fe.sha256.as_str()).or_default().push(target);
     }
+    let mut created_dirs: HashSet<&Path> = HashSet::new();
     let mut written = 0usize;
     let mut bytes = 0u64;
     for &(fe, _) in to_write {
@@ -309,7 +393,9 @@ fn place_base_files(cache: &Path, to_write: &[(&FileEntry, &Path)]) -> Result<(u
         let cpath = cache.join(&fe.sha256);
         for (i, target) in targets.iter().enumerate() {
             if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)?;
+                if created_dirs.insert(parent) {
+                    std::fs::create_dir_all(parent)?;
+                }
             }
             let last = i + 1 == targets.len();
             if last {
@@ -324,6 +410,52 @@ fn place_base_files(cache: &Path, to_write: &[(&FileEntry, &Path)]) -> Result<(u
         }
     }
     Ok((written, bytes))
+}
+
+fn net_disk_need(cache: &CacheIndex, acqs: &[Acq], overwritten: u64) -> u64 {
+    let mut remaining_disk = 0u64;
+    let mut transient_psizes = Vec::new();
+    for acq in acqs {
+        match acq {
+            Acq::Empty { .. } => {}
+            Acq::Raw { sha256, size, .. } => {
+                let have = if cache.len_of(sha256) == Some(*size) {
+                    *size
+                } else {
+                    cache.len_of(&format!("{sha256}.part")).map_or(0, |l| l.min(*size))
+                };
+                remaining_disk = remaining_disk.saturating_add(size.saturating_sub(have));
+            }
+            Acq::Bundle { bundle, wanted } => {
+                let mut all_extracted = true;
+                let mut missing_member_bytes = 0u64;
+                for &(sha, size) in wanted {
+                    if cache.len_of(sha) != Some(size) {
+                        all_extracted = false;
+                        missing_member_bytes = missing_member_bytes.saturating_add(size);
+                    }
+                }
+                if !all_extracted {
+                    remaining_disk = remaining_disk.saturating_add(missing_member_bytes);
+                    let have_packed = if cache.len_of(&bundle.psha256) == Some(bundle.psize) {
+                        bundle.psize
+                    } else {
+                        cache
+                            .len_of(&format!("{}.part", bundle.psha256))
+                            .map_or(0, |l| l.min(bundle.psize))
+                    };
+                    transient_psizes.push(bundle.psize.saturating_sub(have_packed));
+                }
+            }
+        }
+    }
+    transient_psizes.sort_unstable_by_key(|p| std::cmp::Reverse(*p));
+    let transient: u64 = transient_psizes
+        .iter()
+        .take(DL_WORKERS)
+        .copied()
+        .fold(0u64, u64::saturating_add);
+    remaining_disk.saturating_add(transient).saturating_sub(overwritten)
 }
 
 pub fn install_base(
@@ -367,7 +499,14 @@ pub fn install_base(
     )?;
     preflight_base_assets(&acqs, wire)?;
 
-    let (_wire, _disk, need) = costs_of(&acqs);
+    let cache = game_dir.join(CACHE_DIR).join(BASE_CACHE_SUBDIR);
+    let cache_index = CacheIndex::scan(&cache);
+    let overwritten: u64 = statuses
+        .iter()
+        .filter(|s| wanted(s))
+        .filter_map(|s| s.local_size)
+        .fold(0u64, u64::saturating_add);
+    let need = net_disk_need(&cache_index, &acqs, overwritten);
     ensure_disk_space(need, free_space(game_dir))?;
 
     let rels: Vec<String> = to_write
@@ -379,7 +518,6 @@ pub fn install_base(
     std::fs::create_dir_all(game_dir)
         .with_context(|| format!("creating {}", game_dir.display()))?;
 
-    let cache = game_dir.join(CACHE_DIR).join(BASE_CACHE_SUBDIR);
     std::fs::create_dir_all(&cache).context("creating the asset cache")?;
     let fe_only: Vec<&FileEntry> = to_write.iter().map(|(fe, _)| *fe).collect();
     obtain_all_tagged(&cache, wire, &fe_only, manifest, progress, "game", cancel)?;
@@ -994,6 +1132,50 @@ mod tests {
             "expected the Cancelled marker, got: {err:#}"
         );
         assert!(!dir.join("game/bin/win64/dota2.exe").exists(), "nothing may be placed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resume_disk_preflight_subtracts_cached_and_overwritten_bytes() {
+        let dir = tempdir("base-resume-space");
+        let a: &[u8] = b"AAAAAAAAAA";
+        let b: &[u8] = b"BBBBBBBBBB";
+        let (packed, psha, dsize) = pack(&[b]);
+        let m = serde_json::json!({
+            "schema": 3,
+            "version": "1805",
+            "bundles": [{
+                "name": "b0.phxb",
+                "codec": "zstd",
+                "psize": packed.len(),
+                "psha256": psha,
+                "size": dsize,
+                "members": [sha(b)],
+            }],
+            "files": [
+                file_json("a.bin", "game/dota/a.bin", a),
+                bundled_json("game/dota/b.bin", b),
+            ],
+        })
+        .to_string();
+        let manifest = Manifest::parse(m.as_bytes()).unwrap();
+        let acqs = build_acqs(
+            &manifest.bundles,
+            manifest.files.iter().map(|fe| (fe.name.as_deref(), fe.sha256.as_str(), fe.size)),
+        )
+        .unwrap();
+        let cache = dir.join(CACHE_DIR).join(BASE_CACHE_SUBDIR);
+
+        let full_need = costs_of(&acqs).2;
+        assert_eq!(net_disk_need(&CacheIndex::scan(&cache), &acqs, 0), full_need);
+
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join(format!("{}.part", sha(a))), &a[..6]).unwrap();
+        std::fs::write(cache.join(sha(b)), b).unwrap();
+        assert_eq!(net_disk_need(&CacheIndex::scan(&cache), &acqs, 0), 4);
+        assert_eq!(net_disk_need(&CacheIndex::scan(&cache), &acqs, 3), 1);
+        assert_eq!(net_disk_need(&CacheIndex::scan(&cache), &acqs, 100), 0);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

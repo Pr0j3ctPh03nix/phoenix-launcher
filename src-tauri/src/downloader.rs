@@ -165,38 +165,44 @@ pub fn stream_to_file(
     progress: ChunkProgress,
 ) -> Result<(u64, String)> {
     use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    let mut prefix: u64 = 0;
-    if resume_from > 0 {
-        if let Ok(f) = std::fs::File::open(dest) {
-            prefix = f.metadata()?.len().min(resume_from);
-            std::io::copy(&mut f.take(prefix), &mut hasher)?;
-        }
-    }
+    let mut prefix: u64 = if resume_from > 0 {
+        std::fs::metadata(dest).map(|m| m.len().min(resume_from)).unwrap_or(0)
+    } else {
+        0
+    };
     let body = open((prefix > 0).then_some(prefix))?;
-    // A 206 is only usable if it is the range we ASKED for. The status alone says "partial", not
-    // "partial from `prefix`" — a peer answering 206 with a different offset would have its bytes
-    // appended at `prefix`, producing a plausibly-sized file that fails only at the final hash, and
-    // burning the one clean restart a resume gets. Absent Content-Range is treated as a decline for
-    // the same reason: unverifiable is not the same as correct.
     if prefix > 0 && body.range_start != Some(prefix) {
-        prefix = 0; // server declined the Range, or answered a different one — restart at zero
-        hasher = Sha256::new();
+        prefix = 0;
     }
     let total: Option<u64> = body.content_length.and_then(|l| l.checked_add(prefix));
     let mut reader = body.reader;
     let mut file = std::fs::OpenOptions::new()
+        .read(prefix > 0)
         .write(true)
         .create(true)
-        .truncate(false) // length is fixed explicitly via set_len below (resume keeps the prefix)
+        .truncate(false)
         .open(dest)
         .with_context(|| format!("creating {}", dest.display()))?;
-    // drop any stale tail beyond the prefix we just hashed, then append
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    if prefix > 0 {
+        let actual_len = file.metadata()?.len();
+        if actual_len < prefix {
+            anyhow::bail!("partial file {} shrank while resuming", dest.display());
+        }
+        let mut left = prefix;
+        while left > 0 {
+            let want = buf.len().min(left as usize);
+            let n = file.read(&mut buf[..want])?;
+            if n == 0 {
+                anyhow::bail!("unexpected EOF while hashing partial file {}", dest.display());
+            }
+            hasher.update(&buf[..n]);
+            left -= n as u64;
+        }
+    }
     file.set_len(prefix)?;
     file.seek(std::io::SeekFrom::Start(prefix))?;
-    // 256 KiB reads, matching verify.rs's file hashing: the payload includes multi-hundred-MB
-    // VPKs, and 64 KiB quadrupled the read syscalls per file for nothing
-    let mut buf = vec![0u8; 256 * 1024];
     let mut written = prefix;
     loop {
         let n = reader.read(&mut buf).map_err(|e| {
@@ -209,8 +215,6 @@ pub fn stream_to_file(
         hasher.update(&buf[..n]);
         written += n as u64;
         if !progress(written, total) {
-            // caller aborted (a sibling download failed, a warm was cancelled) — the
-            // partial file stays behind as the resume source
             anyhow::bail!("download aborted");
         }
     }

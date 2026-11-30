@@ -119,9 +119,13 @@ fn label_value(l: &Label) -> serde_json::Value {
     }
 }
 
-fn with_foreign_pins(game_dir: &Path, mut files: Vec<FileView>) -> Vec<FileView> {
+fn with_foreign_pins(
+    game_dir: &Path,
+    keep: &crate::keep::KeepList,
+    mut files: Vec<FileView>,
+) -> Vec<FileView> {
     let planned: HashSet<&str> = files.iter().map(|f| f.dest.as_str()).collect();
-    let extra: Vec<FileView> = crate::keep::KeepList::load(game_dir)
+    let extra: Vec<FileView> = keep
         .files
         .keys()
         .filter(|d| !planned.contains(d.as_str()))
@@ -169,7 +173,7 @@ fn walk_tree<'a>(
 }
 
 pub fn build_check_view(r: engine::CheckResult) -> CheckView {
-    let installed = state::InstalledState::load(&r.game_dir).is_some();
+    let installed = r.installed;
     let changes = r.changes() as u32;
     let user_changed = r.files.iter().filter(|f| f.action == Action::Modified).count() as u32;
     let owner: HashMap<&str, (&str, &Label, Option<&Label>)> = r
@@ -224,7 +228,7 @@ pub fn build_check_view(r: engine::CheckResult) -> CheckView {
             }
         })
         .collect();
-    let files = with_foreign_pins(&r.game_dir, files);
+    let files = with_foreign_pins(&r.game_dir, &r.keep, files);
 
     let options = r
         .options
@@ -268,7 +272,7 @@ pub fn build_check_view(r: engine::CheckResult) -> CheckView {
         can_play: installed && changes == 0,
         can_uninstall: installed,
         local: false,
-        game_present: crate::install::game_present(&r.game_dir),
+        game_present: crate::install::game_present_with_state(&r.game_dir, installed),
         pending_base_bytes: crate::install::pending_base_bytes(&r.game_dir),
     }
 }
@@ -303,7 +307,7 @@ pub fn build_local_check_view(game_dir: &Path, st: &state::InstalledState) -> Ch
             }
         })
         .collect();
-    let files = with_foreign_pins(game_dir, files);
+    let files = with_foreign_pins(game_dir, &keep, files);
     let changes = files.iter().filter(|f| f.status != "ok" && f.status != "kept").count() as u32;
     CheckView {
         tag: String::new(),
@@ -356,7 +360,7 @@ mod tests {
             yours: false,
             tree_group: false,
         }];
-        let out = with_foreign_pins(&dir, planned);
+        let out = with_foreign_pins(&dir, &crate::keep::KeepList::load(&dir), planned);
         assert_eq!(out.len(), 2, "the shim's own row is not duplicated");
         let mine: Vec<&FileView> = out.iter().filter(|f| f.yours).collect();
         assert_eq!(mine.len(), 1);
@@ -368,7 +372,7 @@ mod tests {
         let empty = std::env::temp_dir().join("phoenix-views-no-pins");
         let _ = std::fs::remove_dir_all(&empty);
         std::fs::create_dir_all(&empty).unwrap();
-        assert!(with_foreign_pins(&empty, Vec::new()).is_empty());
+        assert!(with_foreign_pins(&empty, &crate::keep::KeepList::load(&empty), Vec::new()).is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&empty);

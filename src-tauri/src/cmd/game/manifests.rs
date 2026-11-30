@@ -1,6 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use crate::cmd::{lock, AppState, CachedManifest};
 use crate::config::Settings;
 use crate::engine;
 use crate::install;
@@ -9,10 +10,44 @@ use crate::source::{self, Wire};
 use crate::trust::Payload;
 use crate::views::{file_evidence, CmdError, FileStateView};
 
-pub(super) fn shim_manifest(settings: &Settings) -> anyhow::Result<Manifest> {
-    source::with_active(settings, &settings.source_repo, Payload::Mod, None, |dl, release| {
-        engine::manifest_of(settings, dl, release, Payload::Mod)
-    })
+pub(super) fn shim_manifest(state: &AppState, settings: &Settings) -> anyhow::Result<Manifest> {
+    {
+        let guard = lock(&state.manifest_cache);
+        if let Some(c) = guard.as_ref().filter(|c| c.repo == settings.source_repo) {
+            return Ok(c.manifest.clone());
+        }
+    }
+    let (tag, manifest) = source::with_active(
+        settings,
+        &settings.source_repo,
+        Payload::Mod,
+        None,
+        |dl, release| {
+            let m = engine::manifest_of(settings, dl, release, Payload::Mod)?;
+            Ok((release.tag_name.clone(), m))
+        },
+    )?;
+    *lock(&state.manifest_cache) = Some(CachedManifest {
+        repo: settings.source_repo.clone(),
+        tag_name: tag,
+        manifest: manifest.clone(),
+    });
+    Ok(manifest)
+}
+
+pub(super) fn shim_claimed_dests(
+    state: &AppState,
+    settings: &Settings,
+    game_dir: &Path,
+) -> HashSet<String> {
+    let mut dests = HashSet::new();
+    if let Ok(manifest) = shim_manifest(state, settings) {
+        dests.extend(engine::resolve(&manifest, &settings.selections).into_iter().map(|f| f.dest));
+    }
+    if let Some(s) = crate::state::InstalledState::load(game_dir) {
+        dests.extend(s.files.into_iter().map(|f| f.dest));
+    }
+    dests
 }
 
 pub(super) fn game_manifest(settings: &Settings) -> anyhow::Result<Manifest> {
@@ -29,10 +64,11 @@ pub(super) fn open_game(settings: &Settings) -> Result<(Wire, Manifest), CmdErro
 }
 
 pub(super) fn shim_plan(
+    state: &AppState,
     settings: &Settings,
     game_dir: &Path,
 ) -> Option<(Vec<FileStateView>, Vec<String>)> {
-    let manifest = shim_manifest(settings).ok()?;
+    let manifest = shim_manifest(state, settings).ok()?;
     let resolved = engine::resolve(&manifest, &settings.selections);
     let prev = crate::state::InstalledState::load(game_dir);
     let statuses = engine::plan(game_dir, &resolved, prev.as_ref(), &manifest.remove);
