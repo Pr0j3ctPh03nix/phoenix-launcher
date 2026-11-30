@@ -1,6 +1,7 @@
 // Preview-only stub of the Tauri bridge: canned command results so the real frontend renders in a
 // plain browser. Never shipped — lives in the scratchpad copy only.
 const CHECK = {
+  tag: "v1.2.1",
   status: "update",
   version: "v1.2.1",
   gameDir: "D:\\Games\\Dota 2 6.88",
@@ -9,6 +10,7 @@ const CHECK = {
   userChanged: 3,
   canPlay: true,
   canUninstall: true,
+  local: false,
   gamePresent: true,
   pendingBaseBytes: 0,
   primaryAction: "apply",
@@ -68,9 +70,10 @@ const HANDLERS = {
     renderer: "dx11",
     animations: true,
     launchFlags: [],
+    selections: {},
   }),
   launcher_info: () => ({ version: "1.2.1", justUpdated: false }),
-  game_dir_status: () => ({ configured: true, clientVersion: "1805", usable: true, missing: false }),
+  game_dir_status: () => ({ dir: "D:\\Games\\Dota 2 6.88", configured: true, clientVersion: "1805", usable: true, missing: false }),
   game_running: () => false,
   check: () => {
     if (FAIL === "check") throw offline;
@@ -177,6 +180,7 @@ const HANDLERS = {
       prefix,
       path: err ? null : prefix + (sub ?? ""),
       nameError: err,
+      badBase: false,
       defaultName: "dota2_688f",
       occupied: false,
       baseOccupied: false,

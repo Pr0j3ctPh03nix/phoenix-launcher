@@ -6,6 +6,7 @@
 
 # Node
 /node_modules/
+/dist/
 
 # Generated decoy game folder for local testing (see dev/make_decoy.sh)
 /dev/decoy_game/
