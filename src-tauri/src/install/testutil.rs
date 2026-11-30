@@ -2,6 +2,7 @@ use anyhow::Result;
 use sha2::Digest;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::config::{Settings, Source};
@@ -31,9 +32,16 @@ pub(super) fn arc<D: Downloader + 'static>(dl: D) -> Arc<D> {
     Arc::new(dl)
 }
 
-pub(super) fn wire_over<D: Downloader + 'static>(peers: Vec<Arc<D>>, payload: Payload) -> Wire {
-    let sources: Vec<Source> =
-        (0..peers.len()).map(|i| Source::at(format!("https://wire{i}.example"))).collect();
+static WIRE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn wire_over_named<D: Downloader + 'static>(
+    prefix: &str,
+    peers: Vec<Arc<D>>,
+    payload: Payload,
+) -> Wire {
+    let sources: Vec<Source> = (0..peers.len())
+        .map(|i| Source::at(format!("https://{prefix}-{i}.example")))
+        .collect();
     let by_key: HashMap<Option<String>, Arc<dyn Downloader>> = sources
         .iter()
         .map(|s| s.url.clone())
@@ -48,6 +56,11 @@ pub(super) fn wire_over<D: Downloader + 'static>(peers: Vec<Arc<D>>, payload: Pa
         None,
     )
     .expect("the first source opens")
+}
+
+pub(super) fn wire_over<D: Downloader + 'static>(peers: Vec<Arc<D>>, payload: Payload) -> Wire {
+    let seq = WIRE_SEQ.fetch_add(1, Ordering::Relaxed);
+    wire_over_named(&format!("wire-{seq}"), peers, payload)
 }
 
 pub(super) fn mod_wire<D: Downloader + 'static>(dl: Arc<D>) -> Wire {

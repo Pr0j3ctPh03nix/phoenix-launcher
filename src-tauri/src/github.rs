@@ -172,7 +172,7 @@ fn net_err(e: ureq::Error) -> anyhow::Error {
 
 fn net_err_fetch(e: FetchError) -> anyhow::Error {
     match e {
-        FetchError::Http(inner) => net_err(inner),
+        FetchError::Http(inner) => net_err(*inner),
         FetchError::TooManyRedirects => anyhow::Error::new(NetKind::Transport)
             .context(format!("too many redirects (max {})", transport::MAX_REDIRECTS)),
         FetchError::BadRedirect(reason) | FetchError::RefusedScheme(reason) => {
@@ -317,7 +317,7 @@ mod tests {
         assert!(matches!(err, FetchError::RefusedScheme(_)), "got {err:?}");
         let err = transport::fetch(&test_agent(), url, Schemes::HttpOrHttps, |req, _| req)
             .expect_err("nothing is listening on port 1");
-        assert!(matches!(err, FetchError::Http(ureq::Error::Transport(_))), "got {err:?}");
+        assert!(matches!(err, FetchError::Http(ref inner) if matches!(**inner, ureq::Error::Transport(_))), "got {err:?}");
     }
 
     #[test]

@@ -9,8 +9,7 @@ mod relocate;
 pub use app::*;
 pub(crate) use check::file_evidence;
 pub use check::{
-    build_check_view, build_local_check_view, CheckView, FileView, InstallView, OptionView,
-    UninstallView, VariantView,
+    build_check_view, build_local_check_view, CheckView, InstallView, UninstallView,
 };
 pub use error::*;
 pub use game::*;

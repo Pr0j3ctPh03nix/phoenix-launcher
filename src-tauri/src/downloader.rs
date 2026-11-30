@@ -106,8 +106,6 @@ pub trait Downloader: Send + Sync {
     ///     carry. A content-addressed backend HAS no release index, so there is nothing to check
     ///     against and the preflight can only ever say "addressable" — existence is learned when
     ///     the blob is fetched.
-    /// Default false: a release-hosted backend is the ordinary case, and an impl that says nothing
-    /// is that case.
     fn content_addressed(&self) -> bool {
         false
     }

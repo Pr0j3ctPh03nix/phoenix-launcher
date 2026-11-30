@@ -24,33 +24,36 @@ function renderInline(input: string): string {
 export function renderNotes(md: string): string {
   const segs: Array<NoteSegment> = [{ rank: -1, html: "" }];
   let cur = segs[0];
-  let items: Array<string> | null = null;
-  let listTag: "ul" | "ol" = "ul";
-  let para: string | null = null;
+  const ctx: { items: Array<string> | null; listTag: "ul" | "ol"; para: string | null } = {
+    items: null,
+    listTag: "ul",
+    para: null,
+  };
   let fence: Array<string> | null = null;
 
   const flushList = (): void => {
-    if (items) {
-      cur.html += `<${listTag}>${items.map((item) => `<li>${renderInline(item)}</li>`).join("")}</${listTag}>`;
-      items = null;
+    if (ctx.items) {
+      cur.html += `<${ctx.listTag}>${ctx.items.map((item) => `<li>${renderInline(item)}</li>`).join("")}</${ctx.listTag}>`;
+      ctx.items = null;
     }
   };
   const flushPara = (): void => {
-    if (para != null) {
-      cur.html += `<p>${renderInline(para)}</p>`;
-      para = null;
+    if (ctx.para != null) {
+      cur.html += `<p>${renderInline(ctx.para)}</p>`;
+      ctx.para = null;
     }
   };
   const flushAll = (): void => {
     flushList();
     flushPara();
   };
-  const openList = (tag: "ul" | "ol"): void => {
-    if (!items || listTag !== tag) {
+  const openList = (tag: "ul" | "ol"): Array<string> => {
+    if (!ctx.items || ctx.listTag !== tag) {
       flushList();
-      items = [];
-      listTag = tag;
+      ctx.items = [];
+      ctx.listTag = tag;
     }
+    return ctx.items;
   };
 
   for (const raw of md.split(/\r?\n/)) {
@@ -88,21 +91,19 @@ export function renderNotes(md: string): string {
     const ulMatch = line.match(/^[-*]\s+(.*)$/);
     if (ulMatch) {
       flushPara();
-      openList("ul");
-      items?.push(ulMatch[1]);
+      openList("ul").push(ulMatch[1]);
       continue;
     }
     const olMatch = line.match(/^\d+[.)]\s+(.*)$/);
     if (olMatch) {
       flushPara();
-      openList("ol");
-      items?.push(olMatch[1]);
+      openList("ol").push(olMatch[1]);
       continue;
     }
-    if (items && items.length > 0) {
-      items[items.length - 1] += " " + line;
+    if (ctx.items && ctx.items.length > 0) {
+      ctx.items[ctx.items.length - 1] += " " + line;
     } else {
-      para = para == null ? line : para + " " + line;
+      ctx.para = ctx.para == null ? line : ctx.para + " " + line;
     }
   }
   if (fence !== null) {

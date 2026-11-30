@@ -687,7 +687,7 @@ mod tests {
         use std::sync::atomic::Ordering;
         let declared: Vec<u8> = b"MZ\x90\x00HONEST LAUNCHER BUILD".to_vec();
         let hostile: Vec<u8> =
-            declared.iter().copied().chain(std::iter::repeat(b'X').take(100_000)).collect();
+            declared.iter().copied().chain(std::iter::repeat_n(b'X', 100_000)).collect();
         let (dir, fake) = stage_signed(
             "phoenix-selfupdate-exe-overcap",
             &declared,

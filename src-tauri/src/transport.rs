@@ -15,7 +15,7 @@ pub const REASON_MAX: usize = 200;
 
 #[derive(Debug)]
 pub enum FetchError {
-    Http(ureq::Error),
+    Http(Box<ureq::Error>),
     TooManyRedirects,
     BadRedirect(&'static str),
     RefusedScheme(&'static str),
@@ -65,11 +65,13 @@ pub fn read_limited(reader: impl Read, max_bytes: u64, what: &str) -> anyhow::Re
 
 pub fn redact_fetch_error(e: FetchError, context: &str) -> anyhow::Error {
     match e {
-        FetchError::Http(ureq::Error::Status(code, _)) => {
-            anyhow::Error::new(NetKind::Status(code)).context(format!("HTTP {code} {context}"))
-        }
-        FetchError::Http(ureq::Error::Transport(t)) => anyhow::Error::new(NetKind::Transport)
-            .context(format!("transport error {context}: {}", t.kind())),
+        FetchError::Http(inner) => match *inner {
+            ureq::Error::Status(code, _) => {
+                anyhow::Error::new(NetKind::Status(code)).context(format!("HTTP {code} {context}"))
+            }
+            ureq::Error::Transport(t) => anyhow::Error::new(NetKind::Transport)
+                .context(format!("transport error {context}: {}", t.kind())),
+        },
         FetchError::TooManyRedirects => anyhow::Error::new(NetKind::Transport)
             .context(format!("too many redirects (max {MAX_REDIRECTS}) {context}")),
         FetchError::BadRedirect(reason) | FetchError::RefusedScheme(reason) => {
@@ -134,7 +136,9 @@ pub fn fetch(
             chain_used_https = true;
         }
         let same_origin = is_same_or_more_secure_origin(&start, &current);
-        let resp = configure(agent.get(&current), same_origin).call().map_err(FetchError::Http)?;
+        let resp = configure(agent.get(&current), same_origin)
+            .call()
+            .map_err(|e| FetchError::Http(Box::new(e)))?;
         if !(300..400).contains(&resp.status()) {
             return Ok(resp);
         }

@@ -159,6 +159,7 @@ pub fn install(
     let statuses = engine::plan(&game_dir, &resolved, prev.as_ref(), &manifest.remove);
     let up_to_date = statuses.iter().filter(|s| s.action == engine::Action::UpToDate).count();
     let (to_write, removals) = select_shim_work(&resolved, &statuses, only);
+    let ctx = build_ctx(&game_dir, &manifest, prev.as_ref(), &statuses);
 
     let cache = game_dir.join(CACHE_DIR);
     std::fs::create_dir_all(&cache).context("creating the asset cache")?;
@@ -207,7 +208,6 @@ pub fn install(
         return Err(e);
     }
 
-    let ctx = build_ctx(&game_dir, &manifest, prev.as_ref(), &statuses);
     let job = CommitJob {
         staged: &staged,
         removals: &removals,
@@ -563,7 +563,7 @@ fn restore_vanilla_tree(
 #[cfg(test)]
 mod tests {
     use super::super::testutil::{
-        arc, basic_release, file_json, mod_wire, settings, sha, tempdir, wire_over, Counting,
+        arc, basic_release, file_json, mod_wire, settings, sha, tempdir, wire_over_named, Counting,
     };
     use super::*;
     use crate::downloader::fake::Fake;
@@ -582,7 +582,11 @@ mod tests {
         let a = counting(tampered);
         let b = counting(Fake::new("v1.0.0", &m, assets));
 
-        let wire = wire_over(vec![a.clone(), b.clone()], crate::trust::Payload::Mod);
+        let wire = wire_over_named(
+            "failover-manifest",
+            vec![a.clone(), b.clone()],
+            crate::trust::Payload::Mod,
+        );
         let r = install(&settings(&dir), &wire, None, None, None)
             .expect("the second source serves a manifest this launcher can believe");
 
@@ -598,7 +602,9 @@ mod tests {
             "every file came from the source that answered, once each"
         );
         assert!(
-            crate::source::snapshot().failed.contains(&Some("https://wire0.example".to_string())),
+            crate::source::snapshot()
+                .failed
+                .contains(&Some("https://failover-manifest-0.example".to_string())),
             "…and the refusal is reported as a source failure, like any other"
         );
 

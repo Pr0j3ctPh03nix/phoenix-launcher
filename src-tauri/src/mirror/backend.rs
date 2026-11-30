@@ -252,7 +252,7 @@ mod tests {
         let honest = b"the bytes the manifest signed for".to_vec();
         let hash = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&honest));
         let hostile: Vec<u8> =
-            honest.iter().copied().chain(std::iter::repeat(b'X').take(100_000)).collect();
+            honest.iter().copied().chain(std::iter::repeat_n(b'X', 100_000)).collect();
         let exact_path: &'static str = Box::leak(format!("/mod/blobs/{hash}").into_boxed_str());
         let long_path: &'static str =
             Box::leak(format!("/mod/blobs/{}", "e".repeat(64)).into_boxed_str());

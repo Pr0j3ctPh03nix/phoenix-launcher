@@ -183,15 +183,15 @@ fn repo_root() -> PathBuf {
 fn dotenv_value(text: &str, key: &str) -> Option<String> {
     text.trim_start_matches('\u{feff}')
         .lines()
+        .rev()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter_map(|l| {
+        .find_map(|l| {
             let (k, v) = l.split_once('=')?;
             let k = k.trim();
             let k = k.strip_prefix("export ").map(str::trim).unwrap_or(k);
             (k == key).then(|| strip_quotes(v.trim()).to_string())
         })
-        .last()
 }
 
 fn strip_quotes(v: &str) -> &str {

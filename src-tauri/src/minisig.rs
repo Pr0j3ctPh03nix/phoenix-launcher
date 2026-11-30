@@ -214,7 +214,7 @@ fn parse(text: &str) -> Result<Minisig<'_>, SigError> {
 /// intolerance, one implementation.
 pub fn b64(s: &str) -> Option<Vec<u8>> {
     let b = s.as_bytes();
-    if b.is_empty() || b.len() % 4 != 0 {
+    if b.is_empty() || !b.len().is_multiple_of(4) {
         return None;
     }
     let pad = b.iter().rev().take_while(|&&c| c == b'=').count();

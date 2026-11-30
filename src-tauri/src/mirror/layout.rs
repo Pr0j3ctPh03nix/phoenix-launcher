@@ -33,7 +33,7 @@ pub(super) fn probe_agent() -> ureq::Agent {
 
 pub(super) fn short_fetch(e: FetchError) -> String {
     match e {
-        FetchError::Http(inner) => short(inner),
+        FetchError::Http(inner) => short(*inner),
         other => other.to_string(),
     }
 }

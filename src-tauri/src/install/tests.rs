@@ -351,7 +351,7 @@ fn a_stream_longer_than_its_signed_size_is_aborted_mid_transfer() {
     let dir = tempdir("overcap");
     let declared: Vec<u8> = (0..40u8).collect();
     let hostile: Vec<u8> =
-        declared.iter().copied().chain(std::iter::repeat(b'X').take(100_000)).collect();
+        declared.iter().copied().chain(std::iter::repeat_n(b'X', 100_000)).collect();
     let m = serde_json::json!({
         "version": "1.0.0",
         "files": [ { "name": "a.vpk", "dest": "game/dota/a.vpk",
@@ -702,7 +702,7 @@ fn trailing_bytes_after_the_last_member_are_refused() {
 fn a_bundle_whose_real_content_dwarfs_its_declared_size_is_refused_not_exhausted() {
     let dir = tempdir("bundle-bomb");
     let a = b"AAAA" as &[u8];
-    let bomb: Vec<u8> = a.iter().copied().chain(std::iter::repeat(0u8).take(50_000_000)).collect();
+    let bomb: Vec<u8> = a.iter().copied().chain(std::iter::repeat_n(0u8, 50_000_000)).collect();
     let (packed, psha, _) = pack(&[&bomb]);
     assert!(packed.len() < 200_000, "the packed frame must stay tiny for this to be a bomb");
     let m = serde_json::json!({

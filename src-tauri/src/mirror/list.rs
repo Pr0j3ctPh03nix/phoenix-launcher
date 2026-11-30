@@ -166,7 +166,7 @@ fn fetch_list_from_mirror(base: &str, floor: u64) -> Result<Option<signed::Signe
             req.set("User-Agent", UA)
         }) {
             Ok(r) => Ok(Some(read_limited(r.into_reader(), max, "the document")?)),
-            Err(FetchError::Http(ureq::Error::Status(404, _))) => Ok(None),
+            Err(FetchError::Http(inner)) if matches!(*inner, ureq::Error::Status(404, _)) => Ok(None),
             Err(e) => Err(anyhow::anyhow!("{name}: {}", short_fetch(e))),
         }
     };
@@ -499,7 +499,7 @@ mod tests {
         let err = transport::fetch(&probe_agent(), &url, Schemes::HttpOrHttps, |req, _| req)
             .expect_err("nothing is listening on port 1");
         assert!(
-            matches!(err, FetchError::Http(ureq::Error::Transport(_))),
+            matches!(err, FetchError::Http(ref inner) if matches!(**inner, ureq::Error::Transport(_))),
             "the upgrade must be tried, not refused: {err:?}"
         );
     }

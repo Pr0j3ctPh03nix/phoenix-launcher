@@ -162,7 +162,7 @@ mod tests {
             superseded: false,
             update_available: false,
         }];
-        seed_cache(&cache, &dir, &[fe.clone()], &statuses);
+        seed_cache(&cache, &dir, std::slice::from_ref(&fe), &statuses);
 
         assert_eq!(std::fs::read(cache.join(&fe.sha256)).unwrap(), b"payload");
         assert!(!cache.join(format!("{}.seed.tmp", fe.sha256)).exists());
