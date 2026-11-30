@@ -67,31 +67,23 @@ jobs:
       # trailing comment is the human-readable version; update both together.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
 
-      # The release FORMAT and the tooling around it live in one repo, shared by all three payloads
-      # (the mod, the launcher, the base game) so that one implementation seals all of them. It used
-      # to be vendored into tools/ here; a copy's only possible states are "identical" and "silently
-      # stale", and keeping it identical needed a drift check in a third repo.
-      #
-      # `v1` IS A MOVING TAG — that repo re-points it at every green push to its PR-protected `main`
-      # — and it replaces the commit SHA this used to pin. The old rationale for a SHA (a build's
-      # trust root must not be whatever HEAD said that day) is gone because the publish step below
-      # is `@v1` as well: what this checkout supplies is the `keys/` build.rs compiles into the
-      # binary, and what that step proves the seal against is `keys/` at the ref IT runs from. Two
-      # different refs would let those be two different vintages of the key — one ref, one trust
-      # root. The trade `@v1` makes is written out in .tooling/docs/publishing.md.
-      #
-      # `path:` is not decorative either: src-tauri/build.rs reads the pinned release keys from
-      # `.tooling/keys` by default, so this step is a prerequisite of every cargo invocation below.
-      # It must come AFTER the main checkout, which cleans the workspace it lands in.
-      #
-      # No `token:`, which is only correct while release-tooling is PUBLIC — the job's default
-      # GITHUB_TOKEN is scoped to this repository alone and cannot read a sibling private one.
       - name: Fetch release tooling
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           repository: Pr0j3ctPh03nix/phoenix-release-tooling
           ref: v1
           path: .tooling
+
+      - name: Extract release public key
+        shell: bash
+        run: |
+          set -euo pipefail
+          key=$(tr -d '\r' < .tooling/keys/phoenix-active.pub | awk 'NF && !/^untrusted comment:/ { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); count++; k=$0 } END { if (count == 1) print k }')
+          if [ -z "$key" ]; then
+            echo "failed to extract single key line from .tooling/keys/phoenix-active.pub"
+            exit 1
+          fi
+          echo "PHOENIX_PUB_KEY=$key" >> "$GITHUB_ENV"
 
       # The version lives in three files and the git tag, and self-update compares the TAG against
       # the binary's CARGO_PKG_VERSION. Ship a tag ahead of Cargo.toml and every client offers an
@@ -118,47 +110,13 @@ jobs:
             exit 1
           }
 
-      # THE BAKED BOOTSTRAP MIRROR LIST. Fetched here and compiled into the binary by build.rs,
-      # which reads it from PHOENIX_MIRRORS_DIR (a directory holding mirrors.json and its .minisig).
-      #
-      # WHY IT IS BAKED AT ALL. Mirrors are DISCOVERED from the published mirrors.json, and that
-      # document lives on GitHub — or on a mirror the client does not know about yet. A client that
-      # cannot reach GitHub therefore cannot learn that any mirror exists, which is the deadlock in
-      # HANDOFF.md §6c: the users mirrors are for are exactly the users who can never be told where
-      # one is. The list has to arrive WITH the binary or, for them, it does not arrive.
-      #
-      # WHY FROM THE REGISTRY'S RELEASE AND NOT A CHECKOUT. mirrors.d/ in that repo is the SOURCE
-      # the list is rendered from; what a launcher obeys is the rendered document its CI SEALED.
-      # Checking the repo out would bake bytes no key ever signed — build.rs would refuse them —
-      # and would also bake a list that is whatever main said, rather than what is published.
-      # Downloading the release asset bakes the exact document a running launcher would fetch and
-      # verify for itself, so a fresh install starts where an updated one already is.
-      #
-      # NOT VERIFIED HERE, DELIBERATELY. build.rs checks the .minisig against the SAME pinned keys
-      # the launcher trusts at runtime and fails the build if it does not verify, so a tampered or
-      # truncated download breaks a build instead of shipping. A second check written here would be
-      # a weaker copy of a rule that already has an owner — this step's whole job is to fetch.
-      #
-      # THE EXPLICIT FILE TEST IS NOT REDUNDANT. `gh release download` fails only when NO pattern
-      # matched anything; a release carrying mirrors.json but not its signature downloads one file
-      # and exits 0. That release is exactly the one build.rs must never be handed silently.
-      #
-      # NO RELEASE IN THE REGISTRY = FAILED BUILD. A launcher shipped with no list strands the
-      # users mirrors exist for, and strands them quietly — they see GitHub time out, not an error
-      # about mirrors. If a no-list build is genuinely wanted it is asked for, not fallen into:
-      # run this workflow by hand with `no_mirror_list`.
       - name: Fetch the mirror list to bake in
         if: ${{ github.event.inputs.no_mirror_list != 'true' }}
         shell: bash
         env:
-          # Minted per run. The registry is PUBLIC, so this only spares the run an unauthenticated
-          # rate limit; it grants no access the anonymous API would not already give.
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # RUNNER_TEMP, not the workspace: nothing here is an input to the build tree, and a
-          # downloaded document must never be mistakable for something this repo authored. It is a
-          # Windows path, which quoted is equally valid to bash and to the cargo that reads it back.
           dir="$RUNNER_TEMP/mirrors"
           mkdir -p "$dir"
           gh release download --repo Pr0j3ctPh03nix/phoenix-mirror-registry \
@@ -172,18 +130,12 @@ jobs:
           for f in mirrors.json mirrors.json.minisig; do
             [ -s "$dir/$f" ] || { echo "$f is missing or empty in the downloaded release"; exit 1; }
           done
-          # Small enough to quote in full, and worth quoting: the log then records the exact bytes
-          # this build baked, which is the only record after the runner is gone.
           cat "$dir/mirrors.json"
-          echo "PHOENIX_MIRRORS_DIR=$dir" >> "$GITHUB_ENV"
+          echo "PHOENIX_BOOTSTRAP_MIRRORS=$dir/mirrors.json" >> "$GITHUB_ENV"
 
-      # The other half of that gate, said out loud. PHOENIX_MIRRORS_DIR stays unset, build.rs bakes
-      # nothing, and the log says so — a no-list build is never something you discover afterwards.
-      # Unreachable on a tag push: the input exists only on workflow_dispatch, and its absence there
-      # reads as the empty string, which is not 'true'.
       - name: No mirror list (asked for explicitly)
         if: ${{ github.event.inputs.no_mirror_list == 'true' }}
-        run: echo "NO MIRROR LIST — PHOENIX_MIRRORS_DIR is unset, so nothing is baked. This exe can reach GitHub only."
+        run: echo "NO MIRROR LIST — PHOENIX_BOOTSTRAP_MIRRORS is unset, so nothing is baked. This exe can reach GitHub only."
 
       # PIN THE BUN VERSION. Without `bun-version` this action resolves "latest" at run time, so
       # whatever Bun shipped that week would run `bun install` and drive the entire Tauri build that
@@ -243,10 +195,6 @@ jobs:
       - name: Build (tauri bundle)
         run: bun run tauri build -- --locked
         env:
-          # read-only GitHub access for the PRIVATE client-dist-staging repo, baked into the binary
-          # at build time (config.rs). Not a key and not part of trust: it only opens a repo that
-          # is not public, and nothing it fetches is believed on its account. Absent secret -> none
-          # baked, and private repos then need a user-supplied token.
           PHOENIX_CLIENT_DIST_STAGING_REPO_ACCESS: ${{ secrets.PHOENIX_CLIENT_DIST_STAGING_REPO_ACCESS }}
 
       # Self-update REQUIRES this sidecar: the launcher refuses to swap itself for a binary it

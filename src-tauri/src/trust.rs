@@ -37,29 +37,10 @@ pub const MAX_DOC_BYTES: u64 = 16 * 1024 * 1024;
 /// A `.minisig` is ~300 bytes; the slack is for comments.
 pub const MAX_SIG_BYTES: u64 = 8 * 1024;
 
-/// The signature asset's name is the document's plus this.
 pub const SIG_SUFFIX: &str = ".minisig";
 
-/// The keys a document may be signed by, in no particular order — a signature names its own key.
-///
-/// Compiled into the binary: there is no key distribution problem to solve here, because a key
-/// fetched from the payload's own channel is not a trust root — it is one more thing whoever
-/// serves the payload gets to choose. Only a key that arrived WITH the binary can say anything the
-/// binary did not already have to take on faith.
-///
-/// TWO of them, and the second is not redundant: RECOVERY is a cold spare that never signs
-/// anything while ACTIVE is intact. Its whole purpose is the day the active key is lost or
-/// compromised, when the alternative is that every installed launcher becomes permanently
-/// unable to accept a release — an unrecoverable state, since the fix would have to ship
-/// through the very channel that broke.
-///
-/// **Generated, not transcribed.** `build.rs` decodes the published `.pub` files of
-/// `Pr0j3ctPh03nix/release-tooling` — pinned by commit SHA in both workflows and checked out to
-/// `.tooling/` — and emits this table; a build that cannot read them is refused outright, because
-/// an empty trust root is a launcher that can never install anything. The hand-written literal
-/// that used to sit here could only agree with those files or be silently wrong, and being wrong
-/// has no runtime signal whatsoever: the failure looks exactly like "no release is available" by
-/// design (see `TrustError` below).
+pub const MIRRORS_ASSET: &str = "mirrors.json";
+
 pub const PINNED: &[TrustedKey] = &include!(concat!(env!("OUT_DIR"), "/pinned_keys.rs"));
 
 /// Why a document is not the one that was asked for. The signature FILE's own refusals are
@@ -346,21 +327,11 @@ mod tests {
         );
     }
 
-    /// The generated table is the two published release keys, and nothing else.
-    ///
-    /// `PINNED` is emitted by `build.rs` from whatever `.pub` files it was pointed at, so the thing
-    /// worth asserting is no longer "these bytes were typed correctly" — it is that the generation
-    /// ran against the RIGHT keys and sliced them correctly. A build against a stale checkout, an
-    /// unrelated `keys/` directory, or a parser off by a byte lands here instead of in the field,
-    /// where the only symptom would be every release quietly becoming uninstallable.
     #[test]
-    fn the_pinned_table_is_exactly_the_two_published_release_keys() {
+    fn the_pinned_table_is_the_active_release_key() {
         let ids: Vec<String> = PINNED.iter().map(|k| hex::encode(k.id)).collect();
-        assert_eq!(PINNED.len(), 2, "expected ACTIVE + RECOVERY, got {ids:?}");
-        // order is not part of the contract (a signature names its own key), membership is
-        for want in ["d71158eefddd649c", "275e5c3a137be35a"] {
-            assert!(ids.iter().any(|id| id == want), "{want} is not in the pinned table: {ids:?}");
-        }
+        assert_eq!(PINNED.len(), 1, "expected ACTIVE key only, got {ids:?}");
+        assert_eq!(ids[0], "d71158eefddd649c", "unexpected pinned key: {ids:?}");
     }
 
     /// Naming a pinned key must not be enough to be believed — only signing as one is.

@@ -189,13 +189,12 @@ fn parse(text: &str) -> Result<Minisig<'_>, SigError> {
     let global: [u8; 64] =
         global.try_into().map_err(|_| Malformed("the global signature is not 64 bytes"))?;
 
-    Ok(Minisig {
-        algo: [head[0], head[1]],
-        key_id: head[2..10].try_into().expect("10 - 2 == 8"),
-        sig: head[10..74].try_into().expect("74 - 10 == 64"),
-        trusted,
-        global,
-    })
+    let mut key_id = [0u8; 8];
+    key_id.copy_from_slice(&head[2..10]);
+    let mut sig = [0u8; 64];
+    sig.copy_from_slice(&head[10..74]);
+
+    Ok(Minisig { algo: [head[0], head[1]], key_id, sig, trusted, global })
 }
 
 /// Standard base64 (RFC 4648), decoded STRICTLY: canonical padding, no whitespace, no wrapping,
