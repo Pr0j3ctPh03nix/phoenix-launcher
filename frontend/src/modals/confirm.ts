@@ -12,12 +12,19 @@ export function confirmDialog({
   danger,
   defaultCancel,
 }: ConfirmOptions): Promise<boolean> {
+  if (cfResolve) {
+    const prev = cfResolve;
+    cfResolve = null;
+    prev(false);
+  }
   $("cf-title").textContent = title;
   $("cf-text").textContent = text;
   $("btn-cf-ok").textContent = confirm;
   $("btn-cf-cancel").textContent = cancel || t("btn.cancel");
   $("btn-cf-ok").classList.toggle("danger", Boolean(danger));
-  $("cf-modal").classList.remove("hidden");
+  const modal = $("cf-modal");
+  modal.classList.remove("hidden");
+  modal.inert = false;
   const focusBtn = defaultCancel ? $("btn-cf-cancel") : $("btn-cf-ok");
   focusBtn.focus();
   return new Promise((resolve) => {

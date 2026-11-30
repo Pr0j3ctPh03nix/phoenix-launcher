@@ -7,6 +7,7 @@ import type {
   GvMode,
   GvNode,
   GvPageKind,
+  GvRowElement,
   ViewName,
 } from "../../types";
 import type { I18nKey } from "../../i18n/index";
@@ -31,12 +32,16 @@ import {
   gvFlatten,
   gvPageCounts,
   gvPagesPresent,
+  gvRecomputeSel,
   gvRestorable,
   gvTally,
   singleVisibleChild,
 } from "./tree";
 
 const GV_OPEN_ALL_UNDER = 40;
+
+let gvLastFirst = -1;
+let gvLastLast = -1;
 
 const GV_HEAD_KEY: Record<GvMode, I18nKey> = {
   update: "head.update",
@@ -89,8 +94,8 @@ export function gvIconRef(path: string): string {
   return fam ? "#ic-file-" + fam : "#ic-file";
 }
 
-export function gvRowEl(): HTMLDivElement {
-  const el = document.createElement("div");
+export function gvRowEl(): GvRowElement {
+  const el = document.createElement("div") as GvRowElement;
   el.className = "gv-row";
   el.tabIndex = -1;
 
@@ -104,18 +109,48 @@ export function gvRowEl(): HTMLDivElement {
   box.className = "gv-box";
 
   const ic = createSvg("gv-ic");
-  ic.append(createSvgEl("use", { href: "#ic-file" }));
+  const use = createSvgEl("use", { href: "#ic-file" });
+  ic.append(use);
 
   const name = document.createElement("span");
   name.className = "gv-name";
+  const lead = document.createElement("span");
+  lead.className = "gv-lead hidden";
+  const tail = document.createTextNode("");
+  name.append(lead, tail);
 
   const badge = document.createElement("span");
-  badge.className = "gv-badge hidden";
+  badge.className = "gv-badge phx hidden";
+  badge.textContent = "PHOENIX";
+
+  const count = document.createElement("span");
+  count.className = "gv-count hidden";
 
   const meta = document.createElement("span");
-  meta.className = "gv-meta";
+  meta.className = "gv-meta hidden";
+  const st = document.createElement("span");
+  st.className = "gv-state";
+  const up = document.createElement("span");
+  up.className = "gv-upd hidden";
+  const ev = document.createElement("span");
+  ev.className = "gv-evidence";
+  meta.append(st, up, ev);
 
-  el.append(twist, box, ic, name, badge, meta);
+  el.append(twist, box, ic, name, badge, count, meta);
+  el._slots = {
+    twist,
+    box,
+    use,
+    lead,
+    tail,
+    badge,
+    count,
+    meta,
+    st,
+    up,
+    ev,
+    lastHref: "#ic-file",
+  };
   return el;
 }
 
@@ -141,17 +176,11 @@ export function gvEvidence(f: GvFileEntry): string {
   return age ? size + " · " + age : size;
 }
 
-export function gvFill(el: HTMLDivElement, item: GvFlatItem, idx: number): void {
+export function gvFill(el: GvRowElement, item: GvFlatItem, idx: number): void {
   el.dataset.i = String(idx);
   el.tabIndex = idx === gv.cursor ? 0 : -1;
   el.style.setProperty("--d", String(item.depth));
-  const twist = el.children[0] as HTMLSpanElement;
-  const box = el.children[1] as HTMLSpanElement;
-  const ic = el.children[2] as SVGSVGElement;
-  const name = el.children[3] as HTMLSpanElement;
-  const badge = el.children[4] as HTMLSpanElement;
-  const meta = el.children[5] as HTMLSpanElement;
-  const use = ic.firstElementChild as SVGUseElement;
+  const s = el._slots;
 
   if (item.node) {
     const n = item.node;
@@ -160,32 +189,35 @@ export function gvFill(el: HTMLDivElement, item: GvFlatItem, idx: number): void 
     el.classList.add("dir");
     el.classList.toggle("open", open);
     el.classList.remove("doomed");
-    twist.classList.remove("leaf");
-    twist.classList.remove("hidden");
-    use.setAttribute("href", open ? "#ic-folder-open" : "#ic-folder");
+    s.twist.classList.remove("leaf", "hidden");
+    const href = open ? "#ic-folder-open" : "#ic-folder";
+    if (s.lastHref !== href) {
+      s.use.setAttribute("href", href);
+      s.lastHref = href;
+    }
 
     const label = item.label || n.name;
     const cut = label.lastIndexOf("/");
-    name.textContent = "";
     if (cut >= 0) {
-      const lead = document.createElement("span");
-      lead.className = "gv-lead";
-      lead.textContent = label.slice(0, cut + 1);
-      name.append(lead, label.slice(cut + 1));
+      s.lead.textContent = label.slice(0, cut + 1);
+      s.lead.classList.remove("hidden");
+      s.tail.data = label.slice(cut + 1);
     } else {
-      name.textContent = label;
+      s.lead.classList.add("hidden");
+      s.tail.data = label;
     }
 
     const { boxState, ariaChecked } = dirCheckState(a.sel, a.vis);
-    box.className = "gv-box";
-    box.dataset.s = boxState;
+    s.box.className = a.extras === a.vis && a.vis > 0 ? "gv-box del" : "gv-box";
+    s.box.dataset.s = boxState;
     el.setAttribute("role", "checkbox");
     el.setAttribute("aria-checked", ariaChecked);
     el.setAttribute("aria-expanded", String(open));
     el.setAttribute("aria-label", label);
-    badge.classList.add("hidden");
-    meta.className = "gv-count";
-    meta.textContent = t("gv.dirCount", { n: a.vis, sel: a.sel });
+    s.badge.classList.add("hidden");
+    s.meta.classList.add("hidden");
+    s.count.classList.remove("hidden");
+    s.count.textContent = t("gv.dirCount", { n: a.vis, sel: a.sel });
     return;
   }
 
@@ -194,67 +226,80 @@ export function gvFill(el: HTMLDivElement, item: GvFlatItem, idx: number): void 
   const restorable = gvRestorable(f);
   el.classList.remove("dir", "open");
   el.classList.toggle("doomed", picked && !restorable);
-  twist.classList.add("leaf");
-  use.setAttribute("href", f.state === "extraDir" ? "#ic-folder-sum" : gvIconRef(f.path));
-  name.textContent = f.path.slice(f.path.lastIndexOf("/") + 1);
-  box.className = "gv-box" + (restorable ? "" : " del");
-  box.dataset.s = picked ? "on" : "off";
+  s.twist.classList.add("leaf");
+  const href = f.state === "extraDir" ? "#ic-folder-sum" : gvIconRef(f.path);
+  if (s.lastHref !== href) {
+    s.use.setAttribute("href", href);
+    s.lastHref = href;
+  }
+  s.lead.classList.add("hidden");
+  s.tail.data = f.path.slice(f.path.lastIndexOf("/") + 1);
+  s.box.className = restorable ? "gv-box" : "gv-box del";
+  s.box.dataset.s = picked ? "on" : "off";
   el.setAttribute("role", "checkbox");
   el.setAttribute("aria-checked", String(picked));
   el.removeAttribute("aria-expanded");
   const stateKey = GV_STATE_KEY[f.state] ?? "gv.state.modified";
   el.setAttribute("aria-label", f.path + ", " + t(stateKey));
-  badge.className = "gv-badge phx" + (f.owner === "phoenix" ? "" : " hidden");
-  badge.textContent = "PHOENIX";
-
-  meta.className = "gv-meta";
-  meta.textContent = "";
-  const st = document.createElement("span");
-  st.className = "gv-state " + f.state;
-  st.textContent = t(stateKey);
-  meta.append(st);
+  s.badge.classList.toggle("hidden", f.owner !== "phoenix");
+  s.count.classList.add("hidden");
+  s.meta.classList.remove("hidden");
+  s.st.className = "gv-state " + f.state;
+  s.st.textContent = t(stateKey);
   if (f.updateAvailable) {
-    const up = document.createElement("span");
-    up.className = "gv-upd";
-    up.textContent = t("gv.state.update");
-    meta.append(up);
+    s.up.classList.remove("hidden");
+    s.up.textContent = t("gv.state.update");
+  } else {
+    s.up.classList.add("hidden");
   }
-  const ev = document.createElement("span");
-  ev.className = "gv-evidence";
-  ev.textContent = gvEvidence(f);
-  meta.append(ev);
+  s.ev.textContent = gvEvidence(f);
 }
 
-export function renderGv(): void {
-  const area = $("gv-area");
+function gvSyncListBounds(): void {
   const list = $("gv-list");
-  const h = gv.rowH;
-  list.style.height = gv.flat.length * h + "px";
+  list.style.height = gv.flat.length * gv.rowH + "px";
   const empty = gv.flat.length === 0;
-  $("gv-empty").classList.toggle("hidden", !empty);
-  let emptyText = "";
-  if (empty) {
-    emptyText = gv.data?.files.length ? t("gv.emptyFiltered") : t("gv.emptyAll");
-  }
-  $("gv-empty").textContent = emptyText;
+  const emptyEl = $("gv-empty");
+  emptyEl.classList.toggle("hidden", !empty);
+  emptyEl.textContent = empty
+    ? gv.data?.files.length
+      ? t("gv.emptyFiltered")
+      : t("gv.emptyAll")
+    : "";
+}
 
-  const first = Math.max(0, Math.floor(area.scrollTop / h) - 6);
-  const last = Math.min(gv.flat.length, Math.ceil((area.scrollTop + area.clientHeight) / h) + 6);
+export function renderGv(force = false): void {
+  const area = $("gv-area");
+  const scrollTop = area.scrollTop;
+  const clientHeight = area.clientHeight;
+  const h = gv.rowH;
+  const len = gv.flat.length;
+
+  const first = Math.max(0, Math.floor(scrollTop / h) - 6);
+  const last = Math.min(len, Math.ceil((scrollTop + clientHeight) / h) + 6);
+  if (!force && first === gvLastFirst && last === gvLastLast) return;
+  gvLastFirst = first;
+  gvLastLast = last;
+
   const need = Math.max(0, last - first);
-  while (gv.pool.length < need) {
-    const el = gvRowEl();
-    list.append(el);
-    gv.pool.push(el);
+  if (gv.pool.length < need) {
+    const frag = document.createDocumentFragment();
+    while (gv.pool.length < need) {
+      const el = gvRowEl();
+      frag.append(el);
+      gv.pool.push(el);
+    }
+    $("gv-list").append(frag);
   }
   for (let i = 0; i < gv.pool.length; i++) {
     const el = gv.pool[i];
     const idx = first + i;
-    if (i >= need || idx >= gv.flat.length) {
+    if (i >= need || idx >= len) {
       el.classList.add("hidden");
       continue;
     }
     el.classList.remove("hidden");
-    el.style.top = idx * h + "px";
+    el.style.transform = `translateY(${idx * h}px)`;
     gvFill(el, gv.flat[idx], idx);
   }
 }
@@ -289,6 +334,10 @@ export function gvWorking(text: string | null): void {
   $("gv-work-text").textContent = text || "";
   $("gv-work").classList.toggle("hidden", !gv.working);
   $("gv-total").classList.toggle("hidden", gv.working);
+  $<HTMLButtonElement>("btn-gv-back").disabled = gv.working;
+  $<HTMLButtonElement>("gv-all").disabled = gv.working;
+  $<HTMLButtonElement>("gv-none").disabled = gv.working;
+  $<HTMLInputElement>("gv-filter").disabled = gv.working;
   renderGvFooter();
 }
 
@@ -369,14 +418,31 @@ export function renderGvTabs(): void {
   syncGvTabs();
 }
 
-export function gvRebuild(): void {
+export function gvRebuildSelection(): void {
   if (!gv.root) return;
-  gvCompute(gv.root);
+  gvRecomputeSel(gv.root);
+  renderGv(true);
+  renderGvFooter();
+}
+
+export function gvRebuildExpand(): void {
+  if (!gv.root) return;
   gv.flat = [];
   gvFlatten(gv.root, 0, gv.flat);
   gv.cursor = Math.max(0, Math.min(gv.cursor, gv.flat.length - 1));
+  gvSyncListBounds();
+  renderGv(true);
+}
+
+export function gvRebuild(skipCompute = false): void {
+  if (!gv.root) return;
+  if (!skipCompute) gvCompute(gv.root);
+  gv.flat = [];
+  gvFlatten(gv.root, 0, gv.flat);
+  gv.cursor = Math.max(0, Math.min(gv.cursor, gv.flat.length - 1));
+  gvSyncListBounds();
   syncGvTabs();
-  renderGv();
+  renderGv(true);
   renderGvLegend();
   renderGvFooter();
 }
@@ -387,13 +453,13 @@ export function gvToggleNode(n: GvNode): void {
     if (on) gv.sel.add(f.path);
     else gv.sel.delete(f.path);
   });
-  gvRebuild();
+  gvRebuildSelection();
 }
 
 export function gvToggleFile(path: string): void {
   if (gv.sel.has(path)) gv.sel.delete(path);
   else gv.sel.add(path);
-  gvRebuild();
+  gvRebuildSelection();
 }
 
 export function gvToggleItem(item: GvFlatItem): void {
@@ -406,8 +472,10 @@ export function gvAutoOpen(): void {
   if (gv.root.agg.vis <= GV_OPEN_ALL_UNDER) {
     const openAll = (n: GvNode): void => {
       for (const k of n.kids.values()) {
-        k.open = true;
-        openAll(k);
+        if (k.agg.vis > 0) {
+          k.open = true;
+          openAll(k);
+        }
       }
     };
     openAll(gv.root);
@@ -427,12 +495,25 @@ export function gvGoPage(k: GvPageKind | undefined): void {
   gv.page = k;
   gv.cursor = 0;
   $("gv-area").scrollTop = 0;
+  let computed = false;
   if (!gv.seen.has(k) && gv.root) {
     gv.seen.add(k);
     gvCompute(gv.root);
     gvAutoOpen();
+    computed = true;
   }
-  gvRebuild();
+  gvRebuild(computed);
+}
+
+export function renderGvWarn(): void {
+  const v = gv.data;
+  if (!v) return;
+  const warn: Array<string> = [];
+  if (v.foreignBuild) warn.push(t("gv.warnForeign", { version: v.version }));
+  if (v.phoenixUnknown) warn.push(t("gv.warnPhoenix"));
+  if (v.extrasTruncated) warn.push(t("gv.warnTruncated"));
+  gv.warn = warn.join(" ");
+  gvMsg();
 }
 
 export function renderGvChrome(): void {
@@ -469,9 +550,12 @@ export function gvMeasureRow(): void {
   probe.className = "gv-row";
   probe.style.visibility = "hidden";
   $("gv-list").append(probe);
-  const h = probe.offsetHeight;
+  const h = probe.getBoundingClientRect().height;
   probe.remove();
-  if (h > 0) gv.rowH = h;
+  if (h > 0) {
+    gv.rowH = h;
+    if (gv.flat.length > 0) $("gv-list").style.height = gv.flat.length * h + "px";
+  }
 }
 
 export function gvFocus(i: number): void {
@@ -483,7 +567,7 @@ export function gvFocus(i: number): void {
   else if (top + gv.rowH > area.scrollTop + area.clientHeight) {
     area.scrollTop = top + gv.rowH - area.clientHeight;
   }
-  renderGv();
+  renderGv(true);
   $("gv-list").querySelector<HTMLElement>(`.gv-row[data-i="${gv.cursor}"]`)?.focus();
 }
 
@@ -499,6 +583,8 @@ export function openFilesView(v: GameVerifyView, origin?: ViewName, mode?: GvMod
   gv.sel = new Set();
   gv.filter = "";
   gv.cursor = 0;
+  gvLastFirst = -1;
+  gvLastLast = -1;
   gvWorking(null);
   $<HTMLInputElement>("gv-filter").value = "";
 
@@ -511,13 +597,7 @@ export function openFilesView(v: GameVerifyView, origin?: ViewName, mode?: GvMod
   gv.seen = new Set<GvPageKind>(gv.page ? [gv.page] : []);
 
   renderGvChrome();
-
-  const warn: Array<string> = [];
-  if (v.foreignBuild) warn.push(t("gv.warnForeign", { version: v.version }));
-  if (v.phoenixUnknown) warn.push(t("gv.warnPhoenix"));
-  if (v.extrasTruncated) warn.push(t("gv.warnTruncated"));
-  gv.warn = warn.join(" ");
-  gvMsg("");
+  renderGvWarn();
 
   renderGvTabs();
   gvCompute(gv.root);
@@ -525,7 +605,7 @@ export function openFilesView(v: GameVerifyView, origin?: ViewName, mode?: GvMod
   showView("gv");
   gvMeasureRow();
   $("gv-area").scrollTop = 0;
-  gvRebuild();
+  gvRebuild(true);
 }
 
 export function openUpdateMenu(c: CheckView): void {

@@ -1,6 +1,6 @@
-import type { AutofindTarget, CandidateView } from "../types";
+import type { AutofindProgressView, AutofindTarget, CandidateView } from "../types";
 import { doCheck } from "../actions/check";
-import { $, runUnlisten, setMsgPlate, setStage, showView } from "../dom";
+import { $, rtlPath, runUnlisten, setMsgPlate, setStage, showView } from "../dom";
 import { t } from "../i18n/index";
 import { state } from "../state";
 import { errText, invokeCommand, listenEvent } from "../tauri";
@@ -9,6 +9,16 @@ import { setIdleStatus } from "../views/main_status";
 const AF_STAGES = ["af-warn", "af-run", "af-results"] as const;
 
 let afSeq = 0;
+let afRaf = 0;
+let latestAf: AutofindProgressView | null = null;
+
+function cancelAfRaf(): void {
+  if (afRaf) {
+    cancelAnimationFrame(afRaf);
+    afRaf = 0;
+  }
+  latestAf = null;
+}
 
 export function setSetupMsg(text: string | null): void {
   setMsgPlate("setup-msg", text);
@@ -20,11 +30,14 @@ export function afStage(stage: "warn" | "run" | "results"): void {
 
 export function openAutofind(target: AutofindTarget): void {
   state.afTarget = target;
+  $<HTMLButtonElement>("btn-af-go").disabled = state.afBusy;
   afStage("warn");
   $("af-modal").classList.remove("hidden");
 }
 
 export function closeAutofind(): void {
+  afSeq++;
+  cancelAfRaf();
   $("af-modal").classList.add("hidden");
   state.afUnlisten = runUnlisten(state.afUnlisten);
 }
@@ -42,7 +55,7 @@ export async function adoptGameDir(path: string): Promise<void> {
   }
   setSetupMsg(null);
   closeAutofind();
-  state.gameDamaged = 0;
+  state.missingGameFiles.clear();
   showView("main");
   setIdleStatus();
   void doCheck();
@@ -95,31 +108,38 @@ export function renderCandidates(found: Array<CandidateView>): void {
 }
 
 export async function runAutofind(): Promise<void> {
-  if (state.afBusy) {
-    afStage("run");
-    $("af-count").textContent = t("af.scanning");
-    return;
-  }
+  if (state.afBusy) return;
   state.afBusy = true;
+  $<HTMLButtonElement>("btn-af-go").disabled = true;
   const seq = ++afSeq;
   afStage("run");
   $("af-count").textContent = t("af.scanning");
   $("af-current").textContent = "";
+  cancelAfRaf();
   state.afUnlisten = runUnlisten(state.afUnlisten);
 
   let found: Array<CandidateView> | null = null;
   let err: unknown = null;
   try {
     state.afUnlisten = await listenEvent("autofind-progress", (ev) => {
-      const p = ev.payload;
-      $("af-count").textContent = t("af.scanned", { n: p.scanned });
-      $("af-current").textContent = p.current;
+      if (seq !== afSeq) return;
+      latestAf = ev.payload;
+      if (afRaf) return;
+      afRaf = requestAnimationFrame(() => {
+        afRaf = 0;
+        if (seq !== afSeq || !latestAf) return;
+        $("af-count").textContent = t("af.scanned", { n: latestAf.scanned });
+        $("af-current").textContent = rtlPath(latestAf.current);
+      });
     });
+    if (seq !== afSeq) return;
     found = await invokeCommand("autofind_start");
   } catch (e) {
     err = e;
   } finally {
+    cancelAfRaf();
     state.afBusy = false;
+    $<HTMLButtonElement>("btn-af-go").disabled = false;
     state.afUnlisten = runUnlisten(state.afUnlisten);
   }
 

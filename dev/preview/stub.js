@@ -125,6 +125,7 @@ const HANDLERS = {
     pinned: ["cl_updaterate", "cl_cmdrate"],
   }),
   set_language: () => null,
+  set_animations: () => null,
   save_settings: () => null,
   set_selection: () => null,
   // Ranked as the backend returns it — fastest healthy first, unusable last — carrying each

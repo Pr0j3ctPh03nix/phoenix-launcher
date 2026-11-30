@@ -6,8 +6,14 @@ import { confirmDialog } from "../../modals/confirm";
 import { startGameRepair } from "../../modals/gd";
 import { acquireBusy, gv, releaseBusy, state } from "../../state";
 import { errText, invokeCommand } from "../../tauri";
-import { setStatus } from "../main_status";
-import { gvBuild, gvCompute, gvDefaultPage, gvPagesPresent, gvTally } from "./tree";
+import {
+  gvBuild,
+  gvCompute,
+  gvDefaultPage,
+  gvPagesPresent,
+  gvRestorable,
+  gvTally,
+} from "./tree";
 import {
   gvAutoOpen,
   gvMsg,
@@ -37,7 +43,7 @@ export async function withGvWorking(
 }
 
 export async function gvApply(): Promise<void> {
-  if (!gv.data) return;
+  if (gv.working || !gv.data) return;
   const data = gv.data;
   const tally = gvTally();
   const byPath = new Map(data.files.map((f): [string, GvFileEntry] => [f.path, f]));
@@ -45,7 +51,7 @@ export async function gvApply(): Promise<void> {
   const phx: Array<string> = [];
   for (const p of gv.sel) {
     const f = byPath.get(p);
-    if (!f) continue;
+    if (!f || !gvRestorable(f)) continue;
     if (f.owner === "phoenix") phx.push(p);
     else game.push(p);
   }
@@ -94,12 +100,12 @@ export async function gvApply(): Promise<void> {
     return;
   }
   showView("main");
-  setStatus(t("status.yourFiles"), "ok", t("gv.keptOnly", { n: tally.keep.length }));
+  state.pendingNotice = t("gv.keptOnly", { n: tally.keep.length });
   void doCheck();
 }
 
 export async function gvDelete(): Promise<void> {
-  if (!gv.data) return;
+  if (gv.working || !gv.data) return;
   const paths = gvTally().del;
   if (!paths.length) return;
   const ok = await confirmDialog({
@@ -125,12 +131,13 @@ export async function gvDelete(): Promise<void> {
     gv.seen = new Set<GvPageKind>(gv.page ? [gv.page] : []);
     gvCompute(gv.root);
     gvAutoOpen();
-    gvRebuild();
+    gvRebuild(true);
     gvMsg(t("gv.deleted", { n }));
   });
 }
 
 export async function gvBack(): Promise<void> {
+  if (gv.working) return;
   const pending = gvTally().keep.filter((f) => f.state === "modified" || f.updateAvailable);
   if (!pending.length) {
     showView(gv.origin);
@@ -151,12 +158,18 @@ export async function gvBack(): Promise<void> {
       if (phx.length) await invokeCommand("phoenix_keep", { keep: phx });
     });
     if (!keptOk) return;
-    if (phx.length) void doCheck();
+    if (phx.length) {
+      if (gv.origin === "main") {
+        state.pendingNotice = t("gv.keptOnly", { n: pending.length });
+      }
+      void doCheck();
+    }
   }
   showView(gv.origin);
 }
 
 export async function gvUpdateApply(): Promise<void> {
+  if (gv.working) return;
   const tally = gvTally();
   const keep = tally.keep.map((f) => f.path);
   const auto = (state.lastCheck ? state.lastCheck.files : [])
@@ -172,6 +185,7 @@ export async function gvUpdateApply(): Promise<void> {
   showView("main");
   const work = [...auto, ...gv.sel];
   if (!work.length) {
+    if (keep.length) state.pendingNotice = t("gv.keptOnly", { n: keep.length });
     void doCheck();
     return;
   }

@@ -6,24 +6,35 @@ import { state } from "../state";
 import { errText, invokeCommand } from "../tauri";
 
 let selChain: Promise<void> = Promise.resolve();
+let selPending = 0;
+const pendingOpts = new Map<string, SelectionValue>();
 
 export function setOptsMsg(text: string | null): void {
   setMsgPlate("opts-msg", text);
 }
 
-export function queueSelection(
-  id: string,
-  value: SelectionValue,
-  revert?: () => void,
-): void {
+export function queueSelection(id: string, value: SelectionValue): void {
+  selPending++;
+  pendingOpts.set(id, value);
   selChain = selChain.then(async () => {
     try {
+      if (state.busy) {
+        if (pendingOpts.get(id) === value) pendingOpts.delete(id);
+        renderOptions();
+        return;
+      }
       await invokeCommand("set_selection", { id, value });
+      const opt = state.lastCheck?.options.find((x) => x.id === id);
+      if (opt) opt.value = value;
       setOptsMsg(null);
-      await doReplan();
+      await doReplan({ silentError: true });
     } catch (e) {
-      revert?.();
+      if (pendingOpts.get(id) === value) pendingOpts.delete(id);
+      renderOptions();
       setOptsMsg(errText(e));
+    } finally {
+      selPending--;
+      if (selPending === 0) pendingOpts.clear();
     }
   });
 }
@@ -32,6 +43,8 @@ export function renderOptions(): void {
   const wrap = $("opts");
   wrap.replaceChildren();
   for (const o of state.lastCheck?.options ?? []) {
+    const optId = o.id;
+    const currentVal = pendingOpts.has(optId) ? pendingOpts.get(optId)! : o.value;
     const g = document.createElement("div");
     g.className = "opt-group";
 
@@ -44,21 +57,18 @@ export function renderOptions(): void {
 
     if (o.kind === "toggle") {
       const sw = document.createElement("button");
-      sw.className = "switch" + (o.value === true ? " on" : "");
+      sw.className = "switch" + (currentVal === true ? " on" : "");
       sw.setAttribute("role", "switch");
-      sw.setAttribute("aria-checked", String(o.value === true));
+      sw.setAttribute("aria-checked", String(currentVal === true));
       sw.addEventListener("click", () => {
         if (state.busy) return;
-        const was = o.value === true;
-        const next = !was;
-        o.value = next;
+        const cur = state.lastCheck?.options.find((x) => x.id === optId);
+        if (!cur) return;
+        const curVal = pendingOpts.has(optId) ? pendingOpts.get(optId)! : cur.value;
+        const next = curVal !== true;
         sw.classList.toggle("on", next);
         sw.setAttribute("aria-checked", String(next));
-        queueSelection(o.id, next, () => {
-          o.value = was;
-          sw.classList.toggle("on", was);
-          sw.setAttribute("aria-checked", String(was));
-        });
+        queueSelection(optId, next);
       });
       head.append(sw);
     }
@@ -76,23 +86,20 @@ export function renderOptions(): void {
       list.className = "opt-variants";
       for (const v of o.variants) {
         const row = document.createElement("button");
-        row.className = "variant" + (o.value === v.id ? " active" : "");
+        row.className = "variant" + (currentVal === v.id ? " active" : "");
         const dot = document.createElement("span");
         dot.className = "radio";
         const lb = document.createElement("span");
         lb.textContent = mlabel(v.label);
         row.append(dot, lb);
         row.addEventListener("click", () => {
-          if (state.busy || o.value === v.id) return;
-          const was = o.value;
-          o.value = v.id;
+          if (state.busy) return;
+          const cur = state.lastCheck?.options.find((x) => x.id === optId);
+          if (!cur) return;
+          const curVal = pendingOpts.has(optId) ? pendingOpts.get(optId)! : cur.value;
+          if (curVal === v.id) return;
           for (const r of list.children) r.classList.toggle("active", r === row);
-          queueSelection(o.id, v.id, () => {
-            o.value = was;
-            for (const [i, r] of [...list.children].entries()) {
-              r.classList.toggle("active", o.variants[i]?.id === was);
-            }
-          });
+          queueSelection(optId, v.id);
         });
         list.append(row);
       }

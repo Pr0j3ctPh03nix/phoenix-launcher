@@ -14,7 +14,7 @@ for c in "/c/Program Files/Google/Chrome/Application/chrome.exe" \
 done
 [ -n "$CHROME" ] || { echo "no Chrome or Edge found — install one or edit dev/shoot.sh"; exit 1; }
 
-bun run build:frontend
+PHOENIX_PREVIEW=1 bun run build:frontend
 
 rm -rf "$OUT"/profile-*
 mkdir -p "$APP"

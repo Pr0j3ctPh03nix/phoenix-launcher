@@ -1,4 +1,5 @@
 import type {
+  FileStateView,
   GameInstallView,
   GamePlanView,
   GameVerifyView,
@@ -20,6 +21,7 @@ import {
   fmtDuration,
   fmtSpeed,
   GB,
+  rtlPath,
   runUnlisten,
   setStage,
   showView,
@@ -33,8 +35,82 @@ import { gdAdoptDir } from "../views/settings_form";
 const GD_STAGES = ["gd-dest", "gd-plan", "gd-confirm", "gd-run", "gd-err"] as const;
 const SPACE_MARGIN = 512 * 1024 * 1024;
 let gdPlanSeq = 0;
+let gdStopping = false;
+let gdRaf = 0;
+let gdPendingOp: "game-plan" | "game-fetch" | "move" | "install" | null = null;
+let gdPendingCurrent = 0;
+let gdPendingTotal = 0;
+let gdPendingItem = "";
+let gdPendingLine2 = false;
 
 type GdStageName = "dest" | "plan" | "confirm" | "run" | "err";
+
+function cancelGdProgressRaf(): void {
+  if (gdRaf) {
+    cancelAnimationFrame(gdRaf);
+    gdRaf = 0;
+  }
+  gdPendingOp = null;
+  gdPendingLine2 = false;
+}
+
+function resetGdCancelBtn(): void {
+  gdStopping = false;
+  const btn = $<HTMLButtonElement>("btn-gd-cancel");
+  btn.disabled = false;
+  btn.textContent = t("btn.stop");
+}
+
+function flushGdProgress(): void {
+  gdRaf = 0;
+  if (gdStopping || !gdPendingOp) return;
+  if (gdPendingOp === "game-plan") {
+    $("gd-line1").textContent = t("gd.checking", { i: gdPendingCurrent, n: gdPendingTotal });
+    $("gd-line2").textContent = rtlPath(gdPendingItem);
+  } else if (gdPendingOp === "game-fetch") {
+    const sum = Math.min(gd.sum, gd.bytes);
+    const ratio = gd.bytes ? sum / gd.bytes : 1;
+    $("gd-fill").style.transform = `scaleX(${ratio.toFixed(4)})`;
+    $("gd-line1").textContent = [
+      t("gd.dl", { done: (sum / GB).toFixed(2), total: (gd.bytes / GB).toFixed(2) }),
+      gd.rateText,
+      gd.etaText,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    if (gdPendingLine2) {
+      $("gd-line2").textContent = rtlPath(gdPendingItem);
+      gdPendingLine2 = false;
+    }
+  } else if (gdPendingOp === "move") {
+    const ratio = gd.bytes ? Math.min(gd.sum, gd.bytes) / gd.bytes : 1;
+    $("gd-fill").style.transform = `scaleX(${ratio.toFixed(4)})`;
+    $("gd-line1").textContent = [
+      t("mv.copying", { done: (gd.sum / GB).toFixed(2), total: (gd.bytes / GB).toFixed(2) }),
+      gd.rateText,
+      gd.etaText,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    $("gd-line2").textContent = rtlPath(gdPendingItem);
+  } else if (gdPendingOp === "install") {
+    $("gd-fill").style.transform = "scaleX(1)";
+    $("gd-line1").textContent = t("gd.shim");
+    $("gd-line2").textContent = rtlPath(gdPendingItem);
+  }
+}
+
+export function gdCancel(): void {
+  if (gdStopping) return;
+  gdStopping = true;
+  cancelGdProgressRaf();
+  const btn = $<HTMLButtonElement>("btn-gd-cancel");
+  btn.disabled = true;
+  btn.textContent = t("gv.stopping");
+  $("gd-line1").textContent = t("gv.stopping");
+  $("gd-line2").textContent = "";
+  invokeCommand("game_cancel").catch(() => {});
+}
 
 function isMoveTarget(v: TargetView): v is MoveTargetView {
   return "sameVolume" in v;
@@ -60,15 +136,21 @@ function applySpaceCheck(
 export function gdPace(now: number): void {
   const s = gd.samples;
   if (!s) return;
-  s.push({ t: now, b: Math.min(gd.sum, gd.bytes) });
-  while (s.length > 2 && now - s[0].t > 30000) s.shift();
+  const done = Math.min(gd.sum, gd.bytes);
+  if (s.length === 0 || now - s[s.length - 1].t >= 250) {
+    s.push({ t: now, b: done });
+  } else {
+    s[s.length - 1].b = done;
+  }
+  let head = 0;
+  while (s.length - head > 2 && now - s[head].t > 30000) head++;
+  if (head > 0) s.splice(0, head);
   const span = now - s[0].t;
   if (span < 3000 || (gd.paceAt && now - gd.paceAt < 1000)) return;
   gd.paceAt = now;
-  const done = s[s.length - 1].b;
   const rate = (done - s[0].b) / (span / 1000);
   gd.rateText = fmtSpeed(Math.max(0, rate));
-  if (rate > 0) gd.etaText = t("gd.eta", { t: fmtDuration((gd.bytes - done) / rate) });
+  gd.etaText = rate > 0 ? t("gd.eta", { t: fmtDuration((gd.bytes - done) / rate) }) : "";
 }
 
 export function gdStage(stage: GdStageName): void {
@@ -87,6 +169,8 @@ export function gdNotice(title: string, text: string): void {
 
 export function gdClose(): void {
   gdPlanSeq++;
+  cancelGdProgressRaf();
+  resetGdCancelBtn();
   if (!$("gd-plan").classList.contains("hidden")) {
     invokeCommand("game_cancel").catch(() => {});
   }
@@ -135,7 +219,7 @@ export async function startGameMove(origin: GdOrigin): Promise<void> {
 export function gdDestRender(v: TargetView): void {
   gdDest.path = v.path;
   const sep = /[\\/]$/.test(v.prefix) ? v.prefix.slice(-1) : "";
-  $("gd-path-base").textContent = sep ? v.prefix.slice(0, -1) : v.prefix;
+  $("gd-path-base").textContent = rtlPath(sep ? v.prefix.slice(0, -1) : v.prefix);
   $("gd-path-sep").textContent = sep;
   $("gd-path").title = v.path || "";
 
@@ -249,6 +333,8 @@ export function startGameResume(): void {
 }
 
 export async function gdOpen(origin: GdOrigin, dir: string): Promise<void> {
+  const busy = acquireBusy();
+  if (busy == null) return;
   const seq = ++gdPlanSeq;
   gd.mode = "install";
   gd.origin = origin;
@@ -261,13 +347,31 @@ export async function gdOpen(origin: GdOrigin, dir: string): Promise<void> {
 
   let plan: GamePlanView;
   let planUnlisten: UnlistenFn | null = null;
+  let planRaf = 0;
+  let planCur = 0;
+  let planTot = 0;
+  let planItem = "";
+  const cancelPlanRaf = (): void => {
+    if (planRaf) {
+      cancelAnimationFrame(planRaf);
+      planRaf = 0;
+    }
+  };
   try {
     planUnlisten = await listenEvent("op-progress", (ev) => {
       if (seq !== gdPlanSeq) return;
       const p = ev.payload;
       if (p.op !== "plan") return;
-      $("gd-plan-line").textContent = t("gd.checking", { i: p.current, n: p.total });
-      $("gd-plan-sub").textContent = p.item || "";
+      planCur = p.current;
+      planTot = p.total;
+      planItem = p.item || "";
+      if (planRaf) return;
+      planRaf = requestAnimationFrame(() => {
+        planRaf = 0;
+        if (seq !== gdPlanSeq) return;
+        $("gd-plan-line").textContent = t("gd.checking", { i: planCur, n: planTot });
+        $("gd-plan-sub").textContent = rtlPath(planItem);
+      });
     });
     if (seq !== gdPlanSeq) return;
     plan = await invokeCommand("game_plan", { target: dir });
@@ -281,7 +385,9 @@ export async function gdOpen(origin: GdOrigin, dir: string): Promise<void> {
     gdStage("err");
     return;
   } finally {
+    cancelPlanRaf();
     planUnlisten = runUnlisten(planUnlisten);
+    releaseBusy(busy);
   }
 
   if (seq !== gdPlanSeq || $("gd-modal").classList.contains("hidden")) return;
@@ -304,6 +410,8 @@ export async function gdOpen(origin: GdOrigin, dir: string): Promise<void> {
 }
 
 export async function mvPlan(origin: GdOrigin, dir: string): Promise<void> {
+  const busy = acquireBusy();
+  if (busy == null) return;
   const seq = ++gdPlanSeq;
   gd.mode = "move";
   gd.origin = origin;
@@ -322,6 +430,8 @@ export async function mvPlan(origin: GdOrigin, dir: string): Promise<void> {
     $("btn-gd-retry").classList.add("hidden");
     gdStage("err");
     return;
+  } finally {
+    releaseBusy(busy);
   }
 
   if (seq !== gdPlanSeq || $("gd-modal").classList.contains("hidden")) return;
@@ -339,12 +449,15 @@ export async function mvPlan(origin: GdOrigin, dir: string): Promise<void> {
 }
 
 export function onGdProgress(ev: TauriEvent<OpProgressView>): void {
+  if (gdStopping) return;
   const p = ev.payload;
   if (p.op === "game") {
     if (p.phase === "plan") {
       if (gd.phase === "fetch") return;
-      $("gd-line1").textContent = t("gd.checking", { i: p.current, n: p.total });
-      $("gd-line2").textContent = p.item || "";
+      gdPendingOp = "game-plan";
+      gdPendingCurrent = p.current;
+      gdPendingTotal = p.total;
+      gdPendingItem = p.item || "";
     } else {
       gd.phase = "fetch";
       const item = p.item ?? "";
@@ -352,43 +465,33 @@ export function onGdProgress(ev: TauriEvent<OpProgressView>): void {
       const perFile = gd.perFile ?? (gd.perFile = new Map<string, number>());
       gd.sum += bytesDone - (perFile.get(item) ?? 0);
       perFile.set(item, bytesDone);
-      const sum = Math.min(gd.sum, gd.bytes);
-      const pct = gd.bytes ? (sum / gd.bytes) * 100 : 100;
-      $("gd-fill").style.width = pct.toFixed(1) + "%";
-      if (p.phase !== "have") gdPace(performance.now());
-      $("gd-line1").textContent = [
-        t("gd.dl", { done: (sum / GB).toFixed(2), total: (gd.bytes / GB).toFixed(2) }),
-        gd.rateText,
-        gd.etaText,
-      ]
-        .filter(Boolean)
-        .join(" · ");
-      if (p.phase !== "have") $("gd-line2").textContent = p.item || "";
+      gdPendingOp = "game-fetch";
+      if (p.phase !== "have") {
+        gdPace(performance.now());
+        gdPendingItem = p.item || "";
+        gdPendingLine2 = true;
+      }
     }
   } else if (p.op === "move") {
     gd.sum = p.bytesDone ?? 0;
     gd.bytes = p.bytesTotal ?? 0;
-    const pct = gd.bytes ? (Math.min(gd.sum, gd.bytes) / gd.bytes) * 100 : 100;
-    $("gd-fill").style.width = pct.toFixed(1) + "%";
     gdPace(performance.now());
-    $("gd-line1").textContent = [
-      t("mv.copying", { done: (gd.sum / GB).toFixed(2), total: (gd.bytes / GB).toFixed(2) }),
-      gd.rateText,
-      gd.etaText,
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    $("gd-line2").textContent = p.item || "";
+    gdPendingOp = "move";
+    gdPendingItem = p.item || "";
   } else if (p.op === "install") {
-    $("gd-fill").style.width = "100%";
-    $("gd-line1").textContent = t("gd.shim");
-    $("gd-line2").textContent = p.item || "";
+    gdPendingOp = "install";
+    gdPendingItem = p.item || "";
+  } else {
+    return;
   }
+  if (!gdRaf) gdRaf = requestAnimationFrame(flushGdProgress);
 }
 
 export async function gdRun(): Promise<void> {
   const busy = acquireBusy();
   if (busy == null) return;
+  cancelGdProgressRaf();
+  resetGdCancelBtn();
   gdStage("run");
   gd.perFile = new Map();
   gd.sum = 0;
@@ -397,7 +500,7 @@ export async function gdRun(): Promise<void> {
   gd.rateText = "";
   gd.etaText = "";
   gd.paceAt = 0;
-  $("gd-fill").style.width = "0%";
+  $("gd-fill").style.transform = "scaleX(0)";
   $("gd-line1").textContent = t(gd.mode === "move" ? "mv.moving" : "gd.starting");
   $("gd-line2").textContent = "";
   gd.unlisten = runUnlisten(gd.unlisten);
@@ -426,12 +529,15 @@ export async function gdRun(): Promise<void> {
       gdClose();
       return;
     }
+    cancelGdProgressRaf();
+    resetGdCancelBtn();
     gd.unlisten = runUnlisten(gd.unlisten);
     gdStage("err");
     $("gd-err-msg").textContent = errText(e);
     $("btn-gd-retry").classList.toggle("hidden", gd.mode === "move");
     return;
   } finally {
+    cancelGdProgressRaf();
     releaseBusy(busy);
     if (!failed) {
       gdClose();
@@ -451,15 +557,16 @@ export async function gdRun(): Promise<void> {
   }
 
   if (gd.mode === "repair" && installResult) {
-    state.gameDamaged = Math.max(0, state.gameDamaged - installResult.written);
-    renderPrimary();
-    if (installResult.written > 0) {
-      setStatus(t("status.gvOk"), "ok", t("gv.repaired", { n: installResult.written }));
-    } else if (gd.keep.length) {
-      setStatus(t("status.yourFiles"), "ok", t("gv.keptOnly", { n: gd.keep.length }));
-    } else {
-      setStatus(t("status.gvOk"), "ok", t("gv.repaired", { n: 0 }));
+    for (const p of gd.restore) {
+      state.missingGameFiles.delete(p);
     }
+    renderPrimary();
+    const notice =
+      installResult.written > 0
+        ? t("gv.repaired", { n: installResult.written })
+        : gd.keep.length
+          ? t("gv.keptOnly", { n: gd.keep.length })
+          : t("gv.repaired", { n: 0 });
     const phx = gd.thenPhoenix?.length ? gd.thenPhoenix : null;
     gd.thenPhoenix = null;
     const fromGv = currentView() === "gv";
@@ -468,14 +575,22 @@ export async function gdRun(): Promise<void> {
       $("view-main").classList.add("revealed");
     }
     if (phx) {
+      state.pendingNotice = notice;
       void doApply(phx);
     } else if (fromGv) {
+      state.pendingNotice = notice;
       void doCheck();
+    } else if (installResult.written > 0) {
+      setStatus(t("status.gvOk"), "ok", notice);
+    } else if (gd.keep.length) {
+      setStatus(t("status.yourFiles"), "ok", notice);
+    } else {
+      setStatus(t("status.gvOk"), "ok", notice);
     }
     return;
   }
 
-  state.gameDamaged = 0;
+  state.missingGameFiles.clear();
   if (gd.dir) gdAdoptDir(gd.origin, gd.dir);
   showView("main");
   $("view-main").classList.add("revealed");
@@ -493,12 +608,16 @@ export function startGameRepair(
   gd.restore = restore;
   gd.keep = keep;
   gd.thenPhoenix = thenPhoenix || null;
+  const byPath = new Map<string, FileStateView>();
+  for (const f of v.files) byPath.set(f.path, f);
   const keys = new Map<string, number>();
   for (const p of restore) {
-    const f = v.files.find((x) => x.path === p);
+    const f = byPath.get(p);
     if (f && f.wireKey) keys.set(f.wireKey, f.wire);
   }
-  gd.bytes = [...keys.values()].reduce((a, b) => a + b, 0);
+  let bytes = 0;
+  for (const b of keys.values()) bytes += b;
+  gd.bytes = bytes;
   $("gd-title").textContent = t("gd.repairTitle");
   $("gd-modal").classList.remove("hidden");
   void gdRun();

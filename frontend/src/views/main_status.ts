@@ -181,6 +181,7 @@ export function renderPrimary(): void {
   $<HTMLButtonElement>("btn-settings").disabled = state.busy;
   $<HTMLButtonElement>("btn-whatsnew").disabled = state.busy;
   $<HTMLButtonElement>("btn-save").disabled = state.busy;
+  $<HTMLButtonElement>("src-line").disabled = state.busy;
 
   const locked = state.busy || state.gameRunning;
   $<HTMLButtonElement>("btn-verify").disabled = locked;
@@ -240,7 +241,7 @@ interface FileCategoryBucket {
 export function renderFiles(v: FilesPayload): void {
   state.filesShown = v;
   const ul = $("files");
-  ul.replaceChildren();
+  const frag = document.createDocumentFragment();
   state.fileEls.clear();
 
   const bind = (dest: string, li: FileRowElement): void => {
@@ -261,8 +262,10 @@ export function renderFiles(v: FilesPayload): void {
     const fill = document.createElement("span");
     fill.className = "fbar-fill";
     bar.append(fill);
+    li._fill = fill;
+    li._state = st;
     li.append(main, st, bar);
-    ul.append(li);
+    frag.append(li);
     return li;
   };
 
@@ -332,20 +335,27 @@ export function renderFiles(v: FilesPayload): void {
     li.setAttribute("aria-expanded", String(open));
     li.tabIndex = 0;
     li._pending = c.files.filter(
-      (m) => state.applyWrites.has(m.dest) || m.status === "update" || m.status === "install",
+      (m) =>
+        m.status !== "remove" &&
+        (state.applyWrites.has(m.dest) || m.status === "update" || m.status === "install"),
     ).length;
     for (const f of c.files) bind(f.dest, li);
-    if (!open) continue;
     for (const f of c.files) {
       const pathEl = document.createElement("span");
       pathEl.className = "fpath";
       pathEl.textContent = f.dest;
-      const kid = mkRow(pathEl, f.status, Boolean(f.updateAvailable), "fkid");
+      const kid = mkRow(
+        pathEl,
+        f.status,
+        Boolean(f.updateAvailable),
+        open ? "fkid" : "fkid hidden",
+      );
       kid.dataset.dest = f.dest;
       bind(f.dest, kid);
     }
   }
 
+  ul.replaceChildren(frag);
   $("files-empty").style.display = v.files.length ? "none" : "flex";
   const yours = v.files.filter((f) => f.status === "modified" || f.status === "kept").length;
   $("files-count").textContent = filesCountText(v, yours);
@@ -357,7 +367,7 @@ function pickMainStatus(v: CheckView): StatusParts {
   return statusFor(v);
 }
 
-function resolvePrimaryMode(v: CheckView): PrimaryMode {
+export function resolvePrimaryMode(v: CheckView): PrimaryMode {
   if (state.launcherUpdate) return "updateLauncher";
   if (!v.gamePresent) return "downloadGame";
   if (v.primaryAction === "apply") return "apply";
@@ -379,6 +389,16 @@ export function applyCheck(v: CheckView): void {
     );
     detail = f;
     state.justUpdated = false;
+  }
+  if (state.pendingNotice) {
+    const f = document.createDocumentFragment();
+    f.append(
+      state.pendingNotice,
+      detail ? " · " : "",
+      detail instanceof Node ? detail : detail || "",
+    );
+    detail = f;
+    state.pendingNotice = null;
   }
   if (v.userChanged > 0 && !state.launcherUpdate) {
     const f = document.createDocumentFragment();
@@ -423,8 +443,16 @@ export function onError(e: unknown): void {
 
 export function toggleFileCat(id: string): void {
   if (state.busy || !state.filesShown) return;
-  if (state.filesOpen.has(id)) state.filesOpen.delete(id);
-  else state.filesOpen.add(id);
-  renderFiles(state.filesShown);
-  $("files").querySelector<HTMLElement>(`li.fcat[data-cat="${CSS.escape(id)}"]`)?.focus();
+  const open = !state.filesOpen.has(id);
+  if (open) state.filesOpen.add(id);
+  else state.filesOpen.delete(id);
+  const cat = $("files").querySelector<HTMLElement>(`li.fcat[data-cat="${CSS.escape(id)}"]`);
+  if (!cat) return;
+  cat.classList.toggle("open", open);
+  cat.setAttribute("aria-expanded", String(open));
+  let el = cat.nextElementSibling;
+  while (el && el.classList.contains("fkid")) {
+    el.classList.toggle("hidden", !open);
+    el = el.nextElementSibling;
+  }
 }

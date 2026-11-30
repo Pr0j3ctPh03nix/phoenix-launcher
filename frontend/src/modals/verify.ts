@@ -1,5 +1,5 @@
-import type { GameVerifyView, GvPageKind, UnlistenFn, ViewName } from "../types";
-import { $, currentView, fmtBytes, runUnlisten, setStage } from "../dom";
+import type { GameVerifyView, GvPageKind, OpProgressView, UnlistenFn, ViewName } from "../types";
+import { $, currentView, fmtBytes, rtlPath, runUnlisten, setStage } from "../dom";
 import { t } from "../i18n/index";
 import { acquireBusy, releaseBusy, state } from "../state";
 import { asCmdError, errText, invokeCommand, listenEvent } from "../tauri";
@@ -73,8 +73,18 @@ export async function doGameVerify(origin?: ViewName): Promise<void> {
 
   let unlisten: UnlistenFn | null = null;
   let stopping = false;
+  let vfRaf = 0;
+  let latestVf: OpProgressView | null = null;
+  const cancelVfRaf = (): void => {
+    if (vfRaf) {
+      cancelAnimationFrame(vfRaf);
+      vfRaf = 0;
+    }
+    latestVf = null;
+  };
   stopBtn.onclick = () => {
     stopping = true;
+    cancelVfRaf();
     stopBtn.disabled = true;
     $("vf-line1").textContent = t("gv.stopping");
     $("vf-line2").textContent = "";
@@ -88,14 +98,23 @@ export async function doGameVerify(origin?: ViewName): Promise<void> {
     unlisten = await listenEvent("op-progress", (ev) => {
       const p = ev.payload;
       if (p.op !== "verify" || stopping) return;
-      $("vf-line1").textContent = t("gv.progress", { i: p.current, n: p.total });
-      $("vf-line2").textContent = p.bytesTotal
-        ? t("gv.progressBytes", {
-            item: p.item || "",
-            done: fmtBytes(p.bytesDone),
-            total: fmtBytes(p.bytesTotal),
-          })
-        : p.item || "";
+      latestVf = p;
+      if (vfRaf) return;
+      vfRaf = requestAnimationFrame(() => {
+        vfRaf = 0;
+        const cur = latestVf;
+        if (stopping || !cur) return;
+        $("vf-line1").textContent = t("gv.progress", { i: cur.current, n: cur.total });
+        $("vf-line2").textContent = rtlPath(
+          cur.bytesTotal
+            ? t("gv.progressBytes", {
+                item: cur.item || "",
+                done: fmtBytes(cur.bytesDone),
+                total: fmtBytes(cur.bytesTotal),
+              })
+            : cur.item || "",
+        );
+      });
     });
     const r = await invokeCommand("game_verify");
     const counts: Record<GvPageKind, number> = {
@@ -108,11 +127,11 @@ export async function doGameVerify(origin?: ViewName): Promise<void> {
     for (const f of r.files) counts[gvKind(f)]++;
     const actionable = counts.missing + counts.modified + counts.unreadable;
     if (actionable === 0) {
-      state.gameDamaged = 0;
+      state.missingGameFiles.clear();
       setStatus(t("status.gvOk"), "ok", t("gv.ok", { n: r.ok, version: r.version }));
       done = t("gv.ok", { n: r.ok, version: r.version });
     } else if (r.foreignBuild) {
-      state.gameDamaged = 0;
+      state.missingGameFiles.clear();
       setStatus(t("status.gvForeign"), "error", t("gv.foreign", { version: r.version }));
       damagedResult = r;
     } else if (counts.unreadable > 0) {
@@ -145,13 +164,16 @@ export async function doGameVerify(origin?: ViewName): Promise<void> {
       done = errText(e);
     }
   } finally {
+    cancelVfRaf();
     unlisten = runUnlisten(unlisten);
     stopBtn.onclick = null;
     releaseBusy(busy);
   }
 
   if (damagedResult && !damagedResult.foreignBuild) {
-    state.gameDamaged = damagedResult.files.filter((f) => f.state === "missing").length;
+    state.missingGameFiles = new Set(
+      damagedResult.files.filter((f) => f.state === "missing").map((f) => f.path),
+    );
     renderPrimary();
   }
 

@@ -103,6 +103,27 @@ export interface FilesPayload {
 
 export interface FileRowElement extends HTMLLIElement {
   _pending?: number;
+  _fill?: HTMLElement;
+  _state?: HTMLElement;
+}
+
+export interface GvRowSlots {
+  twist: HTMLSpanElement;
+  box: HTMLSpanElement;
+  use: SVGUseElement;
+  lead: HTMLSpanElement;
+  tail: Text;
+  badge: HTMLSpanElement;
+  count: HTMLSpanElement;
+  meta: HTMLSpanElement;
+  st: HTMLSpanElement;
+  up: HTMLSpanElement;
+  ev: HTMLSpanElement;
+  lastHref: string;
+}
+
+export interface GvRowElement extends HTMLDivElement {
+  _slots: GvRowSlots;
 }
 
 export interface SettingsSnapshot {
@@ -127,6 +148,8 @@ export interface AppState {
   launcherUpdate: LauncherUpdateView | null;
   launcherVersion: string;
   justUpdated: boolean;
+  pendingNotice: string | null;
+  checkEpoch: number;
   hasToken: boolean;
   renderer: string;
   launchFlags: Array<LaunchFlagView>;
@@ -139,7 +162,8 @@ export interface AppState {
   aePinned: Array<string>;
   gameRunning: boolean;
   busyOwner: number | null;
-  gameDamaged: number;
+  missingGameFiles: Set<string>;
+  readonly gameDamaged: number;
   fileEls: Map<string, Array<FileRowElement>>;
   filesOpen: Set<string>;
   filesShown: FilesPayload | null;
@@ -237,7 +261,7 @@ export interface GvState {
   filter: string;
   warn: string;
   flat: Array<GvFlatItem>;
-  pool: Array<HTMLDivElement>;
+  pool: Array<GvRowElement>;
   rowH: number;
   working: boolean;
   cursor: number;
@@ -261,6 +285,7 @@ export interface WnPaneState {
   cmd: "release_notes" | "launcher_notes";
   seq: number;
   loaded: boolean;
+  loadedHere: string | null;
   atTop: boolean;
   seed: () => WnSeed | null;
   here: () => string | null;

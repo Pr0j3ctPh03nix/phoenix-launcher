@@ -106,19 +106,39 @@ export function currentView(): ViewName | undefined {
   return VIEWS.find((v) => !$("view-" + v).classList.contains("hidden"));
 }
 
+export function rtlPath(s: string): string {
+  return s ? `\u200E${s}\u200E` : "";
+}
+
 export function openModal(): HTMLElement | null {
-  return document.querySelector<HTMLElement>(".modal:not(.hidden)");
+  const modals = document.querySelectorAll<HTMLElement>(".modal:not(.hidden)");
+  return modals.length ? modals[modals.length - 1] : null;
 }
 
 export function syncModalLayer(): void {
-  const modal = openModal();
-  const open = modal !== null;
+  const all = document.querySelectorAll<HTMLElement>(".modal");
+  const openModals: Array<HTMLElement> = [];
+  for (const m of all) {
+    if (!m.classList.contains("hidden")) openModals.push(m);
+    else m.inert = false;
+  }
+  const modal = openModals.length ? openModals[openModals.length - 1] : null;
   const stage = document.querySelector<HTMLElement>(".stage");
-  if (stage) stage.inert = open;
+  if (stage) stage.inert = modal !== null;
+  for (const m of openModals) {
+    m.inert = m !== modal;
+  }
   if (!modal) return;
   const card = modal.querySelector<HTMLElement>(".modal-card");
   if (card && !card.contains(document.activeElement)) {
-    const focusTarget = card.querySelector<HTMLElement>("button:not(.hidden):not(:disabled)") ?? card;
+    const buttons = card.querySelectorAll<HTMLElement>("button:not(.hidden):not(:disabled)");
+    let focusTarget: HTMLElement = card;
+    for (const btn of buttons) {
+      if (btn.closest(".hidden") === null) {
+        focusTarget = btn;
+        break;
+      }
+    }
     focusTarget.focus();
   }
 }

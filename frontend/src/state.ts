@@ -7,6 +7,8 @@ export const state: AppState = {
   launcherUpdate: null,
   launcherVersion: "",
   justUpdated: false,
+  pendingNotice: null,
+  checkEpoch: 0,
   hasToken: false,
   renderer: "dx11",
   launchFlags: [],
@@ -19,7 +21,10 @@ export const state: AppState = {
   aePinned: [],
   gameRunning: false,
   busyOwner: null,
-  gameDamaged: 0,
+  missingGameFiles: new Set(),
+  get gameDamaged(): number {
+    return this.missingGameFiles.size;
+  },
   fileEls: new Map(),
   filesOpen: new Set(),
   filesShown: null,
@@ -89,6 +94,10 @@ export function acquireBusy(): number | null {
   state.busyOwner = ++busySeq;
   busyChangeHandler?.();
   return state.busyOwner;
+}
+
+export function nextCheckEpoch(): number {
+  return ++state.checkEpoch;
 }
 
 export function releaseBusy(token: number | null): void {

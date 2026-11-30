@@ -1,11 +1,11 @@
 import { doApply, doCheck, doLauncherUpdate, doPlay, doReplan } from "./check";
-import { $, segValue, setSeg, showView } from "../dom";
+import { $, currentView, segValue, setSeg, showView } from "../dom";
 import { applyStatic, getLang, setLang, t } from "../i18n/index";
 import { startGameResume } from "../modals/gd";
 import { doYourFiles } from "../modals/verify";
-import { gv, state } from "../state";
+import { gv, nextCheckEpoch, state } from "../state";
 import { errText, invokeCommand } from "../tauri";
-import { gvRebuild, renderGvChrome, renderGvTabs } from "../views/gv/view";
+import { gvRebuild, renderGvChrome, renderGvTabs, renderGvWarn } from "../views/gv/view";
 import {
   applyCheck,
   renderFiles,
@@ -46,12 +46,18 @@ export function onPrimary(): void {
   }
 }
 
+let polling = false;
+
 export async function pollGame(): Promise<void> {
+  if (document.hidden || state.busy || polling || currentView() === "setup") return;
+  polling = true;
   let running: boolean;
   try {
     running = await invokeCommand("game_running");
   } catch {
     return;
+  } finally {
+    polling = false;
   }
   if (running === state.gameRunning) return;
   state.gameRunning = running;
@@ -59,7 +65,7 @@ export async function pollGame(): Promise<void> {
   if (running) {
     if (!state.busy) setStatus(t("status.ingame"), "ok", t("detail.ingame"));
   } else if (!state.busy) {
-    if (state.lastCheck) void doReplan();
+    if (state.lastCheck && !state.lastCheck.local) void doReplan();
     else void doCheck();
   }
 }
@@ -90,13 +96,15 @@ export async function saveSettings(): Promise<void> {
       inRepo.value.trim() !== loadedRepo ||
       inToken.value !== "" ||
       state.tokenClear;
-    if (dirChanged) state.gameDamaged = 0;
+    if (dirChanged) state.missingGameFiles.clear();
     if (inToken.value) state.hasToken = true;
     if (state.tokenClear) state.hasToken = false;
     state.tokenClear = false;
     state.settingsSnap = null;
     showView("main");
     if (invalidates) {
+      nextCheckEpoch();
+      invalidateWhatsNew();
       state.lastCheck = null;
       state.primaryMode = "check";
       renderFiles({ files: [], changes: 0 });
@@ -117,13 +125,16 @@ export function rerenderDynamic(): void {
   renderHeadVer();
   if (gv.data) {
     renderGvChrome();
+    renderGvWarn();
     renderGvTabs();
     gvRebuild();
   }
-  if (state.lastCheck) applyCheck(state.lastCheck);
-  else {
-    setIdleStatus();
-    renderPrimary();
+  if (!state.busy) {
+    if (state.lastCheck) applyCheck(state.lastCheck);
+    else {
+      setIdleStatus();
+      renderPrimary();
+    }
   }
   if (state.sourcesView) renderSources(state.sourcesView);
   updateTokenPlaceholder();
@@ -133,6 +144,10 @@ export function rerenderDynamic(): void {
 }
 
 export async function switchLang(l: string): Promise<void> {
+  if (state.busy) {
+    setSeg($("seg-lang"), getLang());
+    return;
+  }
   setLang(l);
   const lang = getLang();
   setSeg($("seg-lang"), lang);

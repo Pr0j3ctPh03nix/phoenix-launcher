@@ -6,19 +6,33 @@ interface NoteSegment {
   html: string;
 }
 
+function applyEmphasis(s: string): string {
+  return s
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+}
+
 function renderInline(input: string): string {
-  let s = escHtml(input);
+  let s = escHtml(input.replace(/[\x00\x01]/g, ""));
   const codes: Array<string> = [];
   s = s.replace(/`([^`]+)`/g, (_match, code: string) => {
     codes.push(code);
-    return `\x00${codes.length - 1}\x00`;
+    return `\x01${codes.length - 1}\x01`;
   });
-  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_match, txt: string, url: string) =>
-    /^https?:\/\//i.test(url) ? `<a href="#" data-url="${url}">${txt}</a>` : txt,
-  );
-  s = s.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
-  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
-  return s.replace(/\x00(\d+)\x00/g, (_match, idx: string) => `<code>${codes[Number(idx)]}</code>`);
+  const links: Array<string> = [];
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_match, txt: string, url: string) => {
+    if (!/^https?:\/\//i.test(url) || url.includes("\x01")) return txt;
+    const safeUrl = url.replace(/^https?:\/\//i, (m) => m.toLowerCase());
+    const inner = applyEmphasis(txt).replace(
+      /\x01(\d+)\x01/g,
+      (_m, idx: string) => `<code>${codes[Number(idx)]}</code>`,
+    );
+    links.push(`<a href="#" data-url="${safeUrl}">${inner}</a>`);
+    return `\x00${links.length - 1}\x00`;
+  });
+  s = applyEmphasis(s);
+  s = s.replace(/\x01(\d+)\x01/g, (_match, idx: string) => `<code>${codes[Number(idx)]}</code>`);
+  return s.replace(/\x00(\d+)\x00/g, (_match, idx: string) => links[Number(idx)]);
 }
 
 export function renderNotes(md: string): string {

@@ -74,9 +74,11 @@ export function gvBuild(files: Array<GvFileEntry>): GvNode {
   return root;
 }
 
+const gvCollator = new Intl.Collator();
+
 export function gvSort(n: GvNode): void {
-  n.order = [...n.kids.values()].sort((a, b) => a.name.localeCompare(b.name));
-  n.files.sort((a, b) => a.path.localeCompare(b.path));
+  n.order = [...n.kids.values()].sort((a, b) => gvCollator.compare(a.name, b.name));
+  n.files.sort((a, b) => gvCollator.compare(a.path, b.path));
   for (const k of n.order) gvSort(k);
 }
 
@@ -115,6 +117,18 @@ export function gvCompute(n: GvNode): GvAgg {
   return a;
 }
 
+export function gvRecomputeSel(n: GvNode): number {
+  let sel = 0;
+  for (const k of n.order) {
+    if (k.agg.vis > 0) sel += gvRecomputeSel(k);
+  }
+  for (const f of n.visFiles) {
+    if (gv.sel.has(f.path)) sel++;
+  }
+  n.agg.sel = sel;
+  return sel;
+}
+
 export function singleVisibleChild(node: GvNode): GvNode | null {
   if (node.visFiles.length > 0) return null;
   let only: GvNode | null = null;
@@ -147,7 +161,9 @@ export function gvFlatten(n: GvNode, depth: number, out: Array<GvFlatItem>): voi
 }
 
 export function gvEachLeaf(n: GvNode, fn: (f: GvFileEntry) => void): void {
-  for (const k of n.kids.values()) gvEachLeaf(k, fn);
+  for (const k of n.order) {
+    if (k.agg.vis > 0) gvEachLeaf(k, fn);
+  }
   for (const f of n.visFiles) fn(f);
 }
 

@@ -34,8 +34,8 @@ const SEP = "---";
 // multi-minute build has started.
 const SITES = {
   "src-tauri/Cargo.toml": {
-    read: (s) => s.match(/^version = "(.+)"$/m)?.[1],
-    write: (s, v) => s.replace(/^version = ".+"$/m, `version = "${v}"`),
+    read: (s) => s.match(/^version = "([^"\r\n]+)"\r?$/m)?.[1],
+    write: (s, v) => s.replace(/^(version = ")[^"\r\n]+("(?:\r?))$/m, `$1${v}$2`),
   },
   "src-tauri/tauri.conf.json": {
     read: (s) => JSON.parse(s).version,
@@ -48,9 +48,13 @@ const SITES = {
     write: (s, v) => s.replace(/("version"\s*:\s*")[^"]+(")/, `$1${v}$2`),
   },
   "src-tauri/Cargo.lock": {
-    read: (s) => s.match(/\[\[package\]\]\nname = "phoenix-launcher"\nversion = "(.+)"/)?.[1],
+    read: (s) =>
+      s.match(/\[\[package\]\]\r?\nname = "phoenix-launcher"\r?\nversion = "([^"\r\n]+)"/)?.[1],
     write: (s, v) =>
-      s.replace(/(\[\[package\]\]\nname = "phoenix-launcher"\nversion = ")[^"]+(")/, `$1${v}$2`),
+      s.replace(
+        /(\[\[package\]\]\r?\nname = "phoenix-launcher"\r?\nversion = ")[^"\r\n]+(")/,
+        `$1${v}$2`,
+      ),
   },
 };
 
