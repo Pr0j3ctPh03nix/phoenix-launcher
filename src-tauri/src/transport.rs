@@ -1,5 +1,6 @@
 use std::fmt;
 use std::io::Read;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use anyhow::bail;
@@ -12,6 +13,35 @@ pub const UA: &str = concat!("phoenix-launcher/", env!("CARGO_PKG_VERSION"));
 pub const PROBE_BYTES: u64 = 512 * 1024;
 pub const PROBE_BUDGET: Duration = Duration::from_secs(8);
 pub const REASON_MAX: usize = 200;
+
+const DL_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const DL_IO_TIMEOUT: Duration = Duration::from_secs(30);
+const DL_POOL_PER_HOST: usize = 12;
+const PROBE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const PROBE_IO_TIMEOUT: Duration = Duration::from_secs(5);
+const PROBE_POOL_PER_HOST: usize = 4;
+
+static HTTPS_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    make_agent(DL_CONNECT_TIMEOUT, DL_IO_TIMEOUT, DL_POOL_PER_HOST, true)
+});
+static DOWNLOAD_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    make_agent(DL_CONNECT_TIMEOUT, DL_IO_TIMEOUT, DL_POOL_PER_HOST, false)
+});
+static PROBE_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    make_agent(PROBE_CONNECT_TIMEOUT, PROBE_IO_TIMEOUT, PROBE_POOL_PER_HOST, false)
+});
+
+pub fn https_agent() -> ureq::Agent {
+    HTTPS_AGENT.clone()
+}
+
+pub fn download_agent() -> ureq::Agent {
+    DOWNLOAD_AGENT.clone()
+}
+
+pub fn probe_agent() -> ureq::Agent {
+    PROBE_AGENT.clone()
+}
 
 #[derive(Debug)]
 pub enum FetchError {

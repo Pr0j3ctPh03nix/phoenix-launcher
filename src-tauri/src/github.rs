@@ -2,19 +2,15 @@ use anyhow::{bail, Context, Result};
 use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::config::{Measured, Settings};
 use crate::downloader::{Asset, ChunkProgress, Downloader, NetKind, Release};
 use crate::transport::{
-    self, make_agent, read_limited, redact_fetch_error, short_reason, time_read, FetchError,
-    Schemes, PROBE_BYTES, UA,
+    self, read_limited, redact_fetch_error, short_reason, time_read, FetchError, Schemes,
+    PROBE_BYTES, UA,
 };
 use crate::trust::MIRRORS_ASSET;
-
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const IO_TIMEOUT: Duration = Duration::from_secs(30);
-const POOL_PER_HOST: usize = 12;
 
 pub struct Github {
     token: Option<String>,
@@ -143,7 +139,7 @@ fn lead_with_token(token: Option<&str>, repo: &str, source_repo: &str) -> bool {
 }
 
 fn agent() -> ureq::Agent {
-    make_agent(CONNECT_TIMEOUT, IO_TIMEOUT, POOL_PER_HOST, true)
+    transport::https_agent()
 }
 
 fn api_url(repo: &str, tag: Option<&str>) -> String {
@@ -289,7 +285,7 @@ mod tests {
     use std::time::Duration;
 
     fn test_agent() -> ureq::Agent {
-        make_agent(CONNECT_TIMEOUT, IO_TIMEOUT, 1, false)
+        transport::make_agent(Duration::from_secs(10), Duration::from_secs(30), 1, false)
     }
 
     #[test]

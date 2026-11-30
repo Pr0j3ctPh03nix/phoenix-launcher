@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::acquire::{build_acqs, obtain_acq};
-use super::paths::CACHE_DIR;
+use super::paths::{CACHE_DIR, CACHE_LOCK};
 use crate::config::Settings;
 use crate::engine;
 use crate::manifest::{FileEntry, Manifest};
@@ -11,22 +11,37 @@ use crate::source::Wire;
 
 static WARM_EPOCH: AtomicU64 = AtomicU64::new(0);
 
-pub fn cancel_warm() {
-    WARM_EPOCH.fetch_add(1, Ordering::Relaxed);
+pub fn warm_epoch() -> u64 {
+    WARM_EPOCH.load(Ordering::Acquire)
 }
 
-pub fn warm_cache(settings: &Settings, wire: &Wire, manifest: &Manifest) {
-    let epoch = WARM_EPOCH.load(Ordering::Relaxed);
-    let cancelled = || WARM_EPOCH.load(Ordering::Relaxed) != epoch;
-    let Ok(game_dir) = settings.resolve_game_dir() else { return };
+pub fn cancel_warm() {
+    WARM_EPOCH.fetch_add(1, Ordering::AcqRel);
+}
+
+#[cfg(test)]
+pub(super) fn warm_cache(settings: &Settings, wire: &Wire, manifest: &Manifest) {
+    warm_cache_at(warm_epoch(), settings, wire, manifest);
+}
+
+pub fn warm_cache_at(epoch: u64, settings: &Settings, wire: &Wire, manifest: &Manifest) {
+    let cancelled = || WARM_EPOCH.load(Ordering::Acquire) != epoch;
     if cancelled() {
         return;
     }
+    let Ok(game_dir) = settings.resolve_game_dir() else { return };
     let cache = game_dir.join(CACHE_DIR);
-    if std::fs::create_dir_all(&cache).is_err() {
-        return;
+    {
+        let _guard = CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if cancelled() {
+            return;
+        }
+        if std::fs::create_dir_all(&cache).is_err() {
+            return;
+        }
     }
     prefetch_all(&cache, wire, manifest, &cancelled);
+    let _guard = CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if !cancelled() {
         prune_cache(&cache, manifest);
     }
@@ -85,8 +100,10 @@ pub(super) fn seed_cache(
     resolved: &[FileEntry],
     statuses: &[engine::FileStatus],
 ) {
+    let by_dest: HashMap<&str, &FileEntry> =
+        resolved.iter().map(|f| (f.dest.as_str(), f)).collect();
     for s in statuses.iter().filter(|s| s.action == engine::Action::UpToDate) {
-        if let Some(fe) = resolved.iter().find(|f| f.dest == s.dest) {
+        if let Some(fe) = by_dest.get(s.dest.as_str()) {
             let cpath = cache.join(&fe.sha256);
             if !cpath.exists() {
                 let tmp = cache.join(format!("{}.seed.tmp", fe.sha256));
@@ -166,6 +183,24 @@ mod tests {
 
         assert_eq!(std::fs::read(cache.join(&fe.sha256)).unwrap(), b"payload");
         assert!(!cache.join(format!("{}.seed.tmp", fe.sha256)).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn warm_cache_at_does_not_create_cache_after_cancel() {
+        use super::super::testutil::{arc, basic_release, mod_wire, settings};
+        use crate::downloader::fake::Fake;
+
+        let dir = tempdir("warm-epoch-cancelled");
+        let (m, assets) = basic_release();
+        let dl = arc(Fake::new("v1.0.0", &m, assets));
+        let wire = mod_wire(dl);
+        let manifest = wire.manifest().unwrap();
+
+        let stale_epoch = warm_epoch().wrapping_sub(1);
+        warm_cache_at(stale_epoch, &settings(&dir), &wire, &manifest);
+
+        assert!(!dir.join(CACHE_DIR).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

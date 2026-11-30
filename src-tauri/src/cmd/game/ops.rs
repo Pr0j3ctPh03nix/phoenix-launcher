@@ -54,9 +54,8 @@ pub async fn game_plan(
         let statuses =
             install::base_plan(&dir, &manifest, Some(&emit), "plan", Some(&st.game_cancel))
                 .map_err(CmdError::from)?;
-        let (wire, disk, need) =
-            install::base_costs(&manifest, &statuses).map_err(CmdError::from)?;
-        let cached_bytes = install::base_cached(&dir, &manifest, &statuses);
+        let (wire, disk, need, cached_bytes) =
+            install::base_plan_costs(&dir, &manifest, &statuses).map_err(CmdError::from)?;
         Ok(GamePlanView {
             version: manifest.version,
             files: statuses.iter().filter(|s| s.action.writes()).count() as u32,
@@ -104,11 +103,19 @@ pub async fn game_install(
 
         let settings = Settings::load();
         let shim = Wire::open(&settings, &settings.source_repo, Payload::Mod, None).and_then(
-            |wire| install::install(&settings, &wire, Some(&emit), Some(&st.game_cancel), None),
+            |wire| {
+                install::install(&settings, &wire, Some(&emit), Some(&st.game_cancel), None)
+                    .map(|r| (wire, r))
+            },
         );
         let shim_version = match shim {
-            Ok(r) => {
-                st.cache_and_warm_shim(&settings.source_repo, r.tag.clone(), r.manifest.clone());
+            Ok((wire, r)) => {
+                st.cache_and_warm_shim(
+                    &settings.source_repo,
+                    r.tag.clone(),
+                    r.manifest.clone(),
+                    wire,
+                );
                 Some(r.version)
             }
             Err(_) => None,
@@ -137,6 +144,7 @@ pub async fn game_repair(
     tauri::async_runtime::spawn_blocking(move || {
         let _op = st.begin_op("game repair")?;
         st.game_cancel.store(false, Ordering::Relaxed);
+        install::cancel_warm();
         let settings = Settings::load();
         let dir = settings.resolve_game_dir().map_err(CmdError::from)?;
         install::require_usable(&dir).map_err(CmdError::from)?;

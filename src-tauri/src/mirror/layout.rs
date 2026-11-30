@@ -1,11 +1,6 @@
-use std::time::Duration;
-
 use anyhow::Result;
 
-use crate::transport::{make_agent, FetchError};
-
-pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-pub(super) const IO_TIMEOUT: Duration = Duration::from_secs(5);
+use crate::transport::FetchError;
 
 pub(super) fn doc_url(base: &str, payload: &str, name: &str) -> String {
     format!("{}/{payload}/{name}", base.trim_end_matches('/'))
@@ -28,7 +23,7 @@ pub(super) fn tag_of(version: &str) -> String {
 }
 
 pub(super) fn probe_agent() -> ureq::Agent {
-    make_agent(CONNECT_TIMEOUT, IO_TIMEOUT, 1, false)
+    crate::transport::probe_agent()
 }
 
 pub(super) fn short_fetch(e: FetchError) -> String {

@@ -118,8 +118,8 @@ fn history(
     // never answers, whatever tag it names. Its entries are real, so it still seeds the rebuild
     // below as `known`.
     let fresh = |c: &engine::NotesCache| c.serves(repo, current_tag.as_deref());
-    // memory first, then disk (survives restarts); a stale same-repo cache still seeds the rebuild
     let mut known: Vec<engine::NotesEntry> = Vec::new();
+    let mut mem_partial = false;
     {
         let guard = lock(slot);
         if let Some(c) = guard.as_ref() {
@@ -127,11 +127,12 @@ fn history(
                 return Ok(to_views(&c.entries));
             }
             if c.repo == repo {
+                mem_partial = c.partial;
                 known = c.entries.clone();
             }
         }
     }
-    if known.is_empty() {
+    if known.is_empty() || mem_partial {
         if let Some(c) = engine::NotesCache::load(file) {
             if fresh(&c) {
                 let views = to_views(&c.entries);
@@ -139,7 +140,17 @@ fn history(
                 return Ok(views);
             }
             if c.repo == repo {
-                known = c.entries;
+                if known.is_empty() {
+                    known = c.entries;
+                } else {
+                    let seen: std::collections::HashSet<String> =
+                        known.iter().map(|e| e.tag.clone()).collect();
+                    for e in c.entries {
+                        if !seen.contains(&e.tag) {
+                            known.push(e);
+                        }
+                    }
+                }
             }
         }
     }

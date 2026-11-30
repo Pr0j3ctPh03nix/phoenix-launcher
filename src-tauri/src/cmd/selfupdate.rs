@@ -1,6 +1,8 @@
 //! Launcher self-update commands. selfupdate.rs does the network work and the on-disk swap; this
 //! layer owns what the engine deliberately does not — restarting the process into the new binary.
 
+use std::time::{Duration, Instant};
+
 use anyhow::Result;
 use tauri::Emitter;
 
@@ -10,6 +12,9 @@ use crate::source;
 use crate::trust::Payload;
 use crate::views::{CmdError, LauncherInfoView, LauncherProgress, LauncherUpdateView};
 use crate::{install, selfupdate};
+
+const LAUNCHER_PROGRESS_BYTES: u64 = 128 * 1024;
+const LAUNCHER_PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Is a newer launcher published? `Ok(None)` = this build is current.
 ///
@@ -74,25 +79,14 @@ pub async fn launcher_update(
     // mid-commit by the exit: exactly what the guard exists to prevent.
     tauri::async_runtime::spawn_blocking(move || {
         let _op = st.begin_op("launcher update")?;
+        selfupdate::ensure_exe_dir_writable().map_err(CmdError::from)?;
         let s = Settings::load();
-        let emit = |bytes_done: u64, bytes_total: Option<u64>| {
-            let _ = handle.emit("launcher-progress", LauncherProgress { bytes_done, bytes_total });
-            true // nothing cancels a self-update mid-flight; the swap only happens after verify
-        };
-        // The WALK covers the download and nothing else. A source that serves a bad exe fails over
-        // and the next one is asked from zero (a `.part` from a different version stitched onto new
-        // bytes is a corrupt file of plausible length, so this path never resumes); the SWAP is
-        // outside it, because renaming the running launcher is not an operation to retry against
-        // another host.
         let staged = source::with_active(
             &s,
             s.launcher_repo(),
             Payload::Launcher,
             tag.as_deref(),
             |dl, release| {
-                // Refuse to "update" to something that is not newer. Guards the pinned path too: a
-                // tag can be re-pointed at other bytes, and this is the only check that the release
-                // we are about to execute is an upgrade at all.
                 let Some(offer) = selfupdate::available(&s, dl, release)? else {
                     anyhow::bail!(
                         "release {} is not newer than this build ({}) — check for updates again",
@@ -100,11 +94,23 @@ pub async fn launcher_update(
                         env!("CARGO_PKG_VERSION")
                     );
                 };
-                // The manifest that judgement was made on, already verified: the download resolves
-                // the exe out of THAT document instead of fetching and Ed25519-checking a second
-                // copy of it on the one path that is also pulling a multi-megabyte binary.
+                let mut last_bytes = 0u64;
+                let mut last_at: Option<Instant> = None;
                 selfupdate::fetch_verified(dl, release, offer.manifest.as_ref(), &mut |d, t| {
-                    emit(d, t)
+                    let now = Instant::now();
+                    let is_final = t == Some(d);
+                    let due = is_final
+                        || last_at.is_none_or(|at| now.duration_since(at) >= LAUNCHER_PROGRESS_INTERVAL)
+                        || d.saturating_sub(last_bytes) >= LAUNCHER_PROGRESS_BYTES;
+                    if due {
+                        last_bytes = d;
+                        last_at = Some(now);
+                        let _ = handle.emit(
+                            "launcher-progress",
+                            LauncherProgress { bytes_done: d, bytes_total: t },
+                        );
+                    }
+                    true
                 })
             },
         )

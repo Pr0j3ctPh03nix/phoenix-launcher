@@ -5,8 +5,8 @@ use std::sync::atomic::AtomicBool;
 
 use super::acquire::obtain_all;
 use super::paths::{
-    clear_dir_files, probe_writable, shim_cache_used, BACKUP_DIR, CACHE_DIR, STAGING_DIR, USER_DIR,
-    VANILLA_DIR, WINMM_ORIG,
+    clear_dir_files, probe_writable, BACKUP_DIR, CACHE_DIR, CACHE_LOCK, PLACED_MARKER,
+    STAGING_DIR, USER_DIR, VANILLA_DIR, WINMM_ORIG,
 };
 use super::warm::seed_cache;
 use crate::config::Settings;
@@ -36,6 +36,7 @@ pub struct UninstallReport {
 }
 
 enum Committed {
+    Marker(PathBuf),
     Placed { target: PathBuf, backup: Option<PathBuf> },
     Removed { target: PathBuf, backup: PathBuf },
     VanillaRestored { target: PathBuf, vanilla: PathBuf },
@@ -82,14 +83,13 @@ fn select_shim_work<'a>(
         Some(sel) => sel.contains(&s.dest) && s.action != engine::Action::UpToDate,
         None => s.action.is_unattended(),
     };
-    let to_write: Vec<&FileEntry> = resolved
+    let write_dests: HashSet<&str> = statuses
         .iter()
-        .filter(|fe| {
-            statuses
-                .iter()
-                .any(|s| s.dest == fe.dest && s.action != engine::Action::Remove && acts_on(s))
-        })
+        .filter(|s| s.action != engine::Action::Remove && acts_on(s))
+        .map(|s| s.dest.as_str())
         .collect();
+    let to_write: Vec<&FileEntry> =
+        resolved.iter().filter(|fe| write_dests.contains(fe.dest.as_str())).collect();
     let removals: Vec<String> = statuses
         .iter()
         .filter(|s| s.action == engine::Action::Remove && acts_on(s))
@@ -115,7 +115,6 @@ fn stage_files<'a>(
 
 fn build_ctx(
     game_dir: &Path,
-    manifest: &Manifest,
     prev: Option<&InstalledState>,
     statuses: &[engine::FileStatus],
 ) -> Ctx {
@@ -124,12 +123,12 @@ fn build_ctx(
         .unwrap_or_default();
     let prev_winmm_created = prev.map(|s| s.winmm_orig_created).unwrap_or(false);
     let trust_prev = prev.is_some()
-        || (!shim_cache_used(game_dir)
+        || (!game_dir.join(PLACED_MARKER).exists()
             && !game_dir.join(WINMM_ORIG).exists()
             && !game_dir.join(VANILLA_DIR).exists());
     Ctx {
         game_dir: game_dir.to_path_buf(),
-        backup_root: game_dir.join(BACKUP_DIR).join(&manifest.version),
+        backup_root: game_dir.join(BACKUP_DIR).join("active"),
         vanilla_root: game_dir.join(VANILLA_DIR),
         user_root: game_dir.join(USER_DIR),
         user_changed: statuses
@@ -159,47 +158,57 @@ pub fn install(
     let statuses = engine::plan(&game_dir, &resolved, prev.as_ref(), &manifest.remove);
     let up_to_date = statuses.iter().filter(|s| s.action == engine::Action::UpToDate).count();
     let (to_write, removals) = select_shim_work(&resolved, &statuses, only);
-    let ctx = build_ctx(&game_dir, &manifest, prev.as_ref(), &statuses);
+    let ctx = build_ctx(&game_dir, prev.as_ref(), &statuses);
 
     let cache = game_dir.join(CACHE_DIR);
-    std::fs::create_dir_all(&cache).context("creating the asset cache")?;
-    seed_cache(&cache, &game_dir, &resolved, &statuses);
-
-    if to_write.is_empty() && removals.is_empty() {
-        write_state(
-            &game_dir,
-            StateUpdate {
-                manifest: &manifest,
-                resolved: &resolved,
-                statuses: &statuses,
-                prev: prev.as_ref(),
-                partial: only.is_some(),
-                written: &[],
-                removed: &[],
-                newly_restored: &[],
-            },
-        )
-        .map_err(|e| e.context("could not record the install state"))?;
-        if only.is_none() {
-            engine::ratchet_installed(settings, crate::trust::Payload::Mod, &manifest);
-        }
-        return Ok(InstallReport {
-            version: manifest.version.clone(),
-            tag: release.tag_name.clone(),
-            written: Vec::new(),
-            removed: Vec::new(),
-            up_to_date,
-            manifest,
-        });
-    }
-
-    probe_writable(&game_dir, to_write.iter().map(|fe| &fe.dest).chain(removals.iter()))?;
-
     let staging = game_dir.join(STAGING_DIR);
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging).context("creating the staging directory")?;
-    obtain_all(&cache, wire, &to_write, &manifest, progress, cancel)?;
-    let staged = stage_files(&staging, &cache, &to_write)?;
+    let staged = {
+        let _cache_guard = CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::fs::create_dir_all(&cache).context("creating the asset cache")?;
+        seed_cache(&cache, &game_dir, &resolved, &statuses);
+
+        if to_write.is_empty() && removals.is_empty() {
+            drop(_cache_guard);
+            write_state(
+                &game_dir,
+                StateUpdate {
+                    manifest: &manifest,
+                    resolved: &resolved,
+                    statuses: &statuses,
+                    prev: prev.as_ref(),
+                    partial: only.is_some(),
+                    written: &[],
+                    removed: &[],
+                    newly_restored: &[],
+                },
+            )
+            .map_err(|e| e.context("could not record the install state"))?;
+            if only.is_none() && (prev.is_some() || !resolved.is_empty()) {
+                let marker = game_dir.join(PLACED_MARKER);
+                if !marker.exists() {
+                    let _ = std::fs::write(&marker, b"");
+                }
+            }
+            if only.is_none() {
+                engine::ratchet_installed(settings, crate::trust::Payload::Mod, &manifest);
+            }
+            return Ok(InstallReport {
+                version: manifest.version.clone(),
+                tag: release.tag_name.clone(),
+                written: Vec::new(),
+                removed: Vec::new(),
+                up_to_date,
+                manifest,
+            });
+        }
+
+        probe_writable(&game_dir, to_write.iter().map(|fe| &fe.dest).chain(removals.iter()))?;
+
+        let _ = std::fs::remove_dir_all(&staging);
+        std::fs::create_dir_all(&staging).context("creating the staging directory")?;
+        obtain_all(&cache, wire, &to_write, &manifest, progress, cancel)?;
+        stage_files(&staging, &cache, &to_write)?
+    };
 
     if let Err(e) =
         probe_writable(&game_dir, to_write.iter().map(|fe| &fe.dest).chain(removals.iter()))
@@ -248,6 +257,12 @@ fn commit(
     job: &CommitJob,
     committed: &mut Vec<Committed>,
 ) -> Result<(Vec<String>, Vec<String>)> {
+    let marker = ctx.game_dir.join(PLACED_MARKER);
+    if !marker.exists() {
+        std::fs::write(&marker, b"").context("marking install placement")?;
+        committed.push(Committed::Marker(marker));
+    }
+
     let mut written = Vec::new();
 
     for (fe, sp) in job.staged {
@@ -428,9 +443,20 @@ fn back_up(ctx: &Ctx, dest: &str, target: &Path) -> Result<PathBuf> {
     Ok(to)
 }
 
+fn remove_file_if_exists(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 fn rollback(committed: &[Committed]) {
     for op in committed.iter().rev() {
         match op {
+            Committed::Marker(marker) => {
+                let _ = std::fs::remove_file(marker);
+            }
             Committed::Placed { target, backup } => {
                 let _ = std::fs::remove_file(target);
                 if let Some(b) = backup {
@@ -477,7 +503,7 @@ pub fn uninstall(settings: &Settings) -> Result<UninstallReport> {
             if let Some(p) = target.parent() {
                 std::fs::create_dir_all(p)?;
             }
-            let _ = std::fs::remove_file(&target);
+            remove_file_if_exists(&target).with_context(|| format!("removing {}", f.dest))?;
             std::fs::rename(&vanilla, &target)
                 .with_context(|| format!("restoring vanilla {}", f.dest))?;
             restored.push(f.dest.clone());
@@ -500,12 +526,19 @@ pub fn uninstall(settings: &Settings) -> Result<UninstallReport> {
 
     let _ = std::fs::remove_dir_all(game_dir.join(BACKUP_DIR));
     let _ = std::fs::remove_dir_all(game_dir.join(STAGING_DIR));
-    clear_dir_files(&game_dir.join(CACHE_DIR));
+    {
+        let _cache_guard = CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_dir_files(&game_dir.join(CACHE_DIR));
+    }
     let vanilla_kept = tree_has_files(&vanilla_root);
     if !vanilla_kept {
         let _ = std::fs::remove_dir_all(&vanilla_root);
     }
-    let _ = std::fs::remove_file(InstalledState::path(&game_dir));
+    remove_file_if_exists(&InstalledState::path(&game_dir)).context("removing install state")?;
+    if kept.is_empty() && !vanilla_kept {
+        remove_file_if_exists(&game_dir.join(PLACED_MARKER))
+            .context("removing placement marker")?;
+    }
 
     Ok(UninstallReport {
         version: state.version,
@@ -713,7 +746,7 @@ mod tests {
         };
         let ctx = Ctx {
             game_dir: dir.clone(),
-            backup_root: dir.join(BACKUP_DIR).join("1.0.0"),
+            backup_root: dir.join(BACKUP_DIR).join("active"),
             vanilla_root: dir.join(VANILLA_DIR),
             user_root: dir.join(USER_DIR),
             prev_dests: HashSet::new(),
@@ -741,6 +774,64 @@ mod tests {
             b"VANILLA",
             "the original must be back at its dest, not stranded in the backup store"
         );
+        assert!(!dir.join(PLACED_MARKER).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_aborted_first_download_still_preserves_vanilla_originals_on_retry() {
+        use crate::downloader::{Asset, ChunkProgress, Release};
+        struct FailA {
+            inner: Fake,
+        }
+        impl Downloader for FailA {
+            fn fetch_release(&self, r: &str, t: Option<&str>) -> Result<Release> {
+                self.inner.fetch_release(r, t)
+            }
+            fn fetch_releases(&self, r: &str) -> Result<Vec<Release>> {
+                self.inner.fetch_releases(r)
+            }
+            fn download(&self, a: &Asset) -> Result<Vec<u8>> {
+                self.inner.download(a)
+            }
+            fn download_to(
+                &self,
+                a: &Asset,
+                d: &Path,
+                r: u64,
+                p: ChunkProgress,
+            ) -> Result<(u64, String)> {
+                if a.name == "a.vpk" {
+                    std::fs::write(d, b"v")?;
+                    anyhow::bail!("simulated abort");
+                }
+                self.inner.download_to(a, d, r, p)
+            }
+        }
+
+        let dir = tempdir("aborted-first-vanilla");
+        std::fs::create_dir_all(dir.join("game/dota")).unwrap();
+        std::fs::write(dir.join("game/dota/a.vpk"), b"STOCK ORIGINAL").unwrap();
+
+        let (m, assets) = basic_release();
+        let failing = arc(FailA { inner: Fake::new("v1.0.0", &m, assets.clone()) });
+        assert!(install(&settings(&dir), &mod_wire(failing), None, None, None).is_err());
+        assert!(!dir.join(PLACED_MARKER).exists());
+        assert!(dir.join(CACHE_DIR).join(format!("{}.part", sha(b"vpk"))).exists());
+        assert_eq!(std::fs::read(dir.join("game/dota/a.vpk")).unwrap(), b"STOCK ORIGINAL");
+
+        let ok = arc(Fake::new("v1.0.0", &m, assets));
+        install(&settings(&dir), &mod_wire(ok), None, None, None).unwrap();
+        assert_eq!(std::fs::read(dir.join("game/dota/a.vpk")).unwrap(), b"vpk");
+        assert_eq!(
+            std::fs::read(dir.join(VANILLA_DIR).join("game/dota/a.vpk")).unwrap(),
+            b"STOCK ORIGINAL"
+        );
+
+        let u = uninstall(&settings(&dir)).unwrap();
+        assert!(u.restored.iter().any(|d| d == "game/dota/a.vpk"));
+        assert_eq!(std::fs::read(dir.join("game/dota/a.vpk")).unwrap(), b"STOCK ORIGINAL");
+        assert!(!dir.join(PLACED_MARKER).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

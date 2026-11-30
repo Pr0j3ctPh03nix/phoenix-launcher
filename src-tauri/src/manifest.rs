@@ -172,13 +172,14 @@ impl Manifest {
     /// an unintelligible syntax error — exactly what the `future-unknown-option-kind` fixture
     /// exists to catch. The `Value` is reused for the real parse, so this costs one JSON parse.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let doc: serde_json::Value =
+        let probe: SchemaProbe =
             serde_json::from_slice(bytes).context("parsing manifest.json")?;
-        let schema = read_schema(&doc)?;
+        let schema = read_schema(probe.schema)?;
         if !(MIN_SCHEMA..=MAX_SCHEMA).contains(&schema) {
             return Err(anyhow!(UnsupportedSchema { found: schema, supported: MAX_SCHEMA }));
         }
-        let mut manifest: Self = serde_json::from_value(doc).context("parsing manifest.json")?;
+        let mut manifest: Self =
+            serde_json::from_slice(bytes).context("parsing manifest.json")?;
         manifest.schema = schema;
         manifest.validate()?;
         Ok(manifest)
@@ -477,8 +478,14 @@ fn bail_invalid(why: String) -> Result<()> {
 /// The declared format version. Absent (or null) means `LEGACY_SCHEMA`. Present but not a whole
 /// number is a MALFORMED document, not a legacy one — quietly reading it as 1 would install a
 /// format that was never actually checked.
-fn read_schema(doc: &serde_json::Value) -> Result<u32> {
-    match doc.get("schema") {
+#[derive(Deserialize)]
+struct SchemaProbe {
+    #[serde(default)]
+    schema: Option<serde_json::Value>,
+}
+
+fn read_schema(schema: Option<serde_json::Value>) -> Result<u32> {
+    match schema {
         None | Some(serde_json::Value::Null) => Ok(LEGACY_SCHEMA),
         Some(v) => v
             .as_u64()

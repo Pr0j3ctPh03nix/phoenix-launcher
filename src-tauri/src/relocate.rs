@@ -199,10 +199,11 @@ pub fn relocate(
 fn copy_tree(src: &Path, dst: &Path, progress: Progress, cancel: &AtomicBool) -> Result<()> {
     let tree = walk(src)?;
     if let Some(free) = crate::install::free_space(dst) {
-        if free < tree.bytes + crate::install::DISK_MARGIN {
+        let required = tree.bytes.saturating_add(crate::install::DISK_MARGIN);
+        if free < required {
             bail!(
                 "not enough free space: needs ~{} MB, the volume has {} MB",
-                (tree.bytes + crate::install::DISK_MARGIN) / (1024 * 1024),
+                required / (1024 * 1024),
                 free / (1024 * 1024)
             );
         }
@@ -234,8 +235,8 @@ fn copy_tree(src: &Path, dst: &Path, progress: Progress, cancel: &AtomicBool) ->
             }
         };
         let to = dst.join(rel);
-        let copied = copy_file(&src.join(rel), &to, &mut buf, cancel, &mut |n| tick(n, false))?;
-        let landed = std::fs::metadata(&to)?.len();
+        let (copied, landed) =
+            copy_file(&src.join(rel), &to, &mut buf, cancel, &mut |n| tick(n, false))?;
         if copied != *len || landed != *len {
             bail!("{} was not copied whole ({landed} of {len} bytes)", to.display());
         }
@@ -251,7 +252,7 @@ fn copy_file(
     buf: &mut [u8],
     cancel: &AtomicBool,
     tick: &mut dyn FnMut(u64),
-) -> Result<u64> {
+) -> Result<(u64, u64)> {
     let mut r = std::fs::File::open(from).with_context(|| format!("reading {}", from.display()))?;
     let mtime = r.metadata()?.modified().ok();
     let mut w = std::fs::File::create_new(to).with_context(|| format!("writing {}", to.display()))?;
@@ -271,8 +272,8 @@ fn copy_file(
     if let Some(t) = mtime {
         w.set_modified(t)?;
     }
-    w.sync_all()?;
-    Ok(n_total)
+    let landed = w.metadata()?.len();
+    Ok((n_total, landed))
 }
 
 #[cfg(test)]

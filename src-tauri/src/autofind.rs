@@ -90,20 +90,25 @@ impl<'a, F: FnMut(&Progress)> Scan<'a, F> {
             return;
         }
         self.report(dir, false);
-        if self.consider(dir) {
+        if depth == MAX_DEPTH {
+            self.consider(dir);
             return;
         }
         let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let mut children = Vec::new();
         for e in entries.flatten() {
             if self.cancelled() {
+                return;
+            }
+            let raw_name = e.file_name();
+            let name = raw_name.to_str();
+            if name.is_some_and(|n| n.eq_ignore_ascii_case("game")) && self.consider(dir) {
                 return;
             }
             let Ok(ft) = e.file_type() else { continue };
             if !ft.is_dir() {
                 continue;
             }
-            // skip all reparse points — symlinks AND junctions (is_symlink misses junctions),
-            // which otherwise create walk cycles (e.g. the legacy C:\Users junctions)
             if let Ok(md) = e.metadata() {
                 use std::os::windows::fs::MetadataExt;
                 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
@@ -111,11 +116,16 @@ impl<'a, F: FnMut(&Progress)> Scan<'a, F> {
                     continue;
                 }
             }
-            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-            if PRUNE.contains(&name.as_str()) {
+            if name.is_some_and(|n| PRUNE.iter().any(|p| n.eq_ignore_ascii_case(p))) {
                 continue;
             }
-            self.walk(&e.path(), depth + 1);
+            children.push(e.path());
+        }
+        for child in children {
+            if self.cancelled() {
+                return;
+            }
+            self.walk(&child, depth + 1);
         }
     }
 }

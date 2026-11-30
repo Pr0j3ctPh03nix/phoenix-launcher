@@ -49,8 +49,11 @@ impl KeepList {
     pub fn save(&self, game_dir: &Path) -> Result<()> {
         let p = Self::path(game_dir);
         if self.files.is_empty() {
-            let _ = std::fs::remove_file(&p);
-            return Ok(());
+            match std::fs::remove_file(&p) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(e.into()),
+            }
         }
         crate::state::save_json_atomic(&p, self)
     }

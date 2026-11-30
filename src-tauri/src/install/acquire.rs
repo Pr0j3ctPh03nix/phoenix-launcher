@@ -1,5 +1,6 @@
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -10,7 +11,7 @@ use crate::source::{Resolved, Wire};
 use crate::{engine, verify};
 
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-const DL_WORKERS: usize = 8;
+pub(super) const DL_WORKERS: usize = 8;
 const PROGRESS_GRAIN: u64 = 256 * 1024;
 const DL_RETRIES: u32 = 3;
 #[cfg(not(test))]
@@ -195,21 +196,57 @@ pub(super) fn costs_of(acqs: &[Acq]) -> (u64, u64, u64) {
     (wire, disk, disk + transient)
 }
 
-pub(super) fn acq_cached(cache: &Path, acq: &Acq) -> u64 {
-    let entry_len = |name: String| std::fs::metadata(cache.join(name)).ok().map(|m| m.len());
-    let complete = |sha: &str, size: u64| entry_len(sha.to_string()).is_some_and(|l| l >= size);
-    match acq {
-        Acq::Empty { .. } => 0,
-        Acq::Raw { sha256, size, .. } => entry_len(sha256.to_string())
-            .or_else(|| entry_len(format!("{sha256}.part")))
-            .map_or(0, |len| len.min(*size)),
-        Acq::Bundle { bundle, wanted } => {
-            if complete(&bundle.psha256, bundle.psize)
-                || wanted.iter().all(|(sha, size)| complete(sha, *size))
-            {
-                bundle.psize
-            } else {
-                entry_len(format!("{}.part", bundle.psha256)).map_or(0, |len| len.min(bundle.psize))
+pub(super) struct CacheIndex {
+    sizes: HashMap<OsString, u64>,
+}
+
+impl CacheIndex {
+    pub(super) fn scan(cache: &Path) -> Self {
+        let Ok(rd) = std::fs::read_dir(cache) else {
+            return Self { sizes: HashMap::new() };
+        };
+        let mut sizes = HashMap::new();
+        for e in rd.flatten() {
+            if let Ok(md) = e.metadata() {
+                if md.is_file() {
+                    sizes.insert(e.file_name(), md.len());
+                }
+            }
+        }
+        Self { sizes }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.sizes.is_empty()
+    }
+
+    pub(super) fn len_of(&self, name: &str) -> Option<u64> {
+        self.sizes.get(OsStr::new(name)).copied()
+    }
+
+    fn complete(&self, sha: &str, size: u64) -> bool {
+        self.len_of(sha).is_some_and(|l| l >= size)
+    }
+
+    pub(super) fn acq_cached(&self, acq: &Acq) -> u64 {
+        if self.is_empty() {
+            return 0;
+        }
+        match acq {
+            Acq::Empty { .. } => 0,
+            Acq::Raw { sha256, size, .. } => self
+                .len_of(sha256)
+                .or_else(|| self.len_of(&format!("{sha256}.part")))
+                .map_or(0, |len| len.min(*size)),
+            Acq::Bundle { bundle, wanted } => {
+                if self.complete(&bundle.psha256, bundle.psize)
+                    || wanted.iter().all(|(sha, size)| self.complete(sha, *size))
+                {
+                    bundle.psize
+                } else {
+                    self.len_of(&format!("{}.part", bundle.psha256))
+                        .map_or(0, |len| len.min(bundle.psize))
+                }
             }
         }
     }
@@ -309,9 +346,13 @@ impl PoolRun<'_, '_> {
             Acq::Raw { size, .. } => self.tick_items(items, d, *size, *size, true),
             Acq::Empty { sha256 } => self.emit_zero_byte_dests(sha256, d),
             Acq::Bundle { bundle, wanted } => {
-                self.tick_items(items, d, bundle.psize, bundle.psize, false);
-                for (sha, _) in wanted {
-                    self.emit_zero_byte_dests(sha, d);
+                if self.op == "install" {
+                    self.tick_items(items, d, bundle.psize, bundle.psize, false);
+                    for (sha, _) in wanted {
+                        self.emit_zero_byte_dests(sha, d);
+                    }
+                } else {
+                    self.tick_items(items, d, bundle.psize, bundle.psize, true);
                 }
             }
         }
@@ -386,7 +427,8 @@ pub(super) fn obtain_all_tagged(
             Acq::Empty { .. } => (Vec::new(), 0),
         })
         .collect();
-    let cached_of: Vec<u64> = jobs.iter().map(|job| acq_cached(cache, job)).collect();
+    let cache_index = CacheIndex::scan(cache);
+    let cached_of: Vec<u64> = jobs.iter().map(|job| cache_index.acq_cached(job)).collect();
 
     let run = PoolRun {
         cache,
@@ -568,15 +610,15 @@ fn materialize_empty(cache: &Path, sha256: &str) -> Result<PathBuf> {
 }
 
 fn cache_ok(cpath: &Path, sha256: &str, size: u64) -> bool {
-    match std::fs::metadata(cpath) {
-        Ok(md) if md.len() == size => {}
+    let md = match std::fs::metadata(cpath) {
+        Ok(md) if md.len() == size => md,
         Ok(_) => {
             let _ = std::fs::remove_file(cpath);
             return false;
         }
         Err(_) => return false,
-    }
-    match verify::sha256_file_cached(cpath) {
+    };
+    match verify::sha256_file_cached_meta(cpath, md.len(), md.modified().ok(), 0, None) {
         Ok(h) if h == sha256 => true,
         _ => {
             let _ = std::fs::remove_file(cpath);

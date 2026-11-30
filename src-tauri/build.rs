@@ -155,6 +155,48 @@ fn generate_baked_mirrors(
         Some(0) => complain("serial must be >= 1, got 0"),
         Some(_) => {}
     }
+    let mirrors = parsed
+        .get("mirrors")
+        .and_then(serde_json::Value::as_array)
+        .unwrap_or_else(|| complain("missing mirrors array"));
+    for (i, entry) in mirrors.iter().enumerate() {
+        let name = entry
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| complain(&format!("mirrors[{i}] missing string name")));
+        if name.is_empty() {
+            complain(&format!("mirrors[{i}] has empty name"));
+        }
+        let country = entry
+            .get("country")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| complain(&format!("mirrors[{i}] missing string country")));
+        if country.is_empty() {
+            complain(&format!("mirrors[{i}] has empty country"));
+        }
+        let base_url = entry
+            .get("base_url")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| complain(&format!("mirrors[{i}] missing string base_url")));
+        let trimmed = base_url.trim().trim_end_matches('/');
+        let valid_url = trimmed == base_url
+            && trimmed
+                .strip_prefix("https://")
+                .or_else(|| trimmed.strip_prefix("http://"))
+                .is_some_and(|rest| !rest.is_empty());
+        if !valid_url {
+            complain(&format!("mirrors[{i}] has non-canonical base_url {base_url:?}"));
+        }
+        let payloads = entry
+            .get("payloads")
+            .and_then(serde_json::Value::as_array)
+            .unwrap_or_else(|| complain(&format!("mirrors[{i}] missing payloads array")));
+        if payloads.is_empty()
+            || payloads.iter().any(|p| !p.as_str().is_some_and(|s| !s.is_empty()))
+        {
+            complain(&format!("mirrors[{i}] has empty or non-string payloads"));
+        }
+    }
 
     write(format!(
         "{GENERATED_HEADER}Some((include_bytes!({}), include_str!({})))\n",

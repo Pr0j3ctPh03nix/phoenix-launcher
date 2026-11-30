@@ -113,7 +113,19 @@ fn split_statements(code: &str) -> Vec<&str> {
 pub fn strip_pinned(content: &str) -> Option<String> {
     let mut changed = false;
     let mut out: Vec<String> = Vec::new();
-    for line in content.split('\n') {
+    for (idx, raw_line) in content.split('\n').enumerate() {
+        let (bom, line_no_bom) = if idx == 0 {
+            match raw_line.strip_prefix('\u{feff}') {
+                Some(rest) => ("\u{feff}", rest),
+                None => ("", raw_line),
+            }
+        } else {
+            ("", raw_line)
+        };
+        let (line, cr) = match line_no_bom.strip_suffix('\r') {
+            Some(rest) => (rest, "\r"),
+            None => (line_no_bom, ""),
+        };
         let (code, comment) = split_comment(line);
         let mut removed = false;
         let kept: Vec<&str> = split_statements(code)
@@ -125,13 +137,13 @@ pub fn strip_pinned(content: &str) -> Option<String> {
             })
             .collect();
         if !removed {
-            out.push(line.to_string());
+            out.push(raw_line.to_string());
             continue;
         }
         changed = true;
         let code = kept.join(";");
         if !code.trim().is_empty() || !comment.is_empty() {
-            out.push(format!("{code}{comment}"));
+            out.push(format!("{bom}{code}{comment}{cr}"));
         }
     }
     changed.then(|| out.join("\n"))
@@ -278,6 +290,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s, "volume 1\r\n echo hi // keep\n// why\n\nlast\n");
+
+        let bom = strip_pinned("\u{feff}cl_updaterate 128\r\nvolume 1\r\n").unwrap();
+        assert_eq!(bom, "volume 1\r\n");
+
+        let crlf_trail = strip_pinned("echo hi; cl_cmdrate 128\r\nvolume 1\r\n").unwrap();
+        assert_eq!(crlf_trail, "echo hi\r\nvolume 1\r\n");
+
+        let bom_keep = strip_pinned("\u{feff}cl_cmdrate 128; echo hi\r\n").unwrap();
+        assert_eq!(bom_keep, "\u{feff} echo hi\r\n");
     }
 
     #[test]

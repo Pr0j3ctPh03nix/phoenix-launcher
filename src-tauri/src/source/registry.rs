@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Mutex, OnceLock};
 
 use crate::config::{Settings, Source};
 
@@ -11,15 +11,19 @@ struct Registry {
     refresh_error: Option<String>,
 }
 
-static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| {
-    Mutex::new(Registry {
-        sources: Settings::load().sources,
-        active: 0,
-        failed: HashSet::new(),
-        measuring: HashSet::new(),
-        refresh_error: None,
+static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
+
+fn registry() -> &'static Mutex<Registry> {
+    REGISTRY.get_or_init(|| {
+        Mutex::new(Registry {
+            sources: Settings::load_cached().sources,
+            active: 0,
+            failed: HashSet::new(),
+            measuring: HashSet::new(),
+            refresh_error: None,
+        })
     })
-});
+}
 
 type Sink = Box<dyn Fn() + Send + Sync>;
 static SINK: Mutex<Option<Sink>> = Mutex::new(None);
@@ -44,7 +48,7 @@ pub struct Snapshot {
 }
 
 pub fn snapshot() -> Snapshot {
-    let reg = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let reg = registry().lock().unwrap_or_else(|e| e.into_inner());
     Snapshot {
         sources: reg.sources.clone(),
         active: reg.active,
@@ -58,8 +62,16 @@ pub fn adopt(sources: &[Source]) {
     if sources.is_empty() {
         return;
     }
-    {
-        let mut reg = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let initial = Mutex::new(Registry {
+        sources: sources.to_vec(),
+        active: 0,
+        failed: HashSet::new(),
+        measuring: HashSet::new(),
+        refresh_error: None,
+    });
+    if let Err(unused) = REGISTRY.set(initial) {
+        drop(unused);
+        let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
         reg.sources = sources.to_vec();
         reg.active = 0;
     }
@@ -67,7 +79,7 @@ pub fn adopt(sources: &[Source]) {
 }
 
 pub(super) fn ranking() -> Vec<Source> {
-    REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).sources.clone()
+    registry().lock().unwrap_or_else(|e| e.into_inner()).sources.clone()
 }
 
 pub(super) fn next<'a>(
@@ -87,7 +99,7 @@ pub fn report_failed(key: Option<&str>) {
 
 fn mark(key: Option<&str>, failed: bool) {
     {
-        let mut reg = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
         let owned = key.map(str::to_string);
         if let Some(i) = reg.sources.iter().position(|s| s.url == owned) {
             reg.active = i;
@@ -102,17 +114,17 @@ fn mark(key: Option<&str>, failed: bool) {
 }
 
 pub(super) fn set_refresh_error(why: Option<String>) {
-    REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).refresh_error = why;
+    registry().lock().unwrap_or_else(|e| e.into_inner()).refresh_error = why;
 }
 
 pub(super) fn begin_measuring(want: &HashSet<Option<String>>) {
-    REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).measuring = want.clone();
+    registry().lock().unwrap_or_else(|e| e.into_inner()).measuring = want.clone();
     notify();
 }
 
 pub(super) fn end_measuring(asked: &HashSet<Option<String>>) {
     {
-        let mut reg = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
         reg.measuring.clear();
         reg.failed.retain(|k| !asked.contains(k));
     }
@@ -121,10 +133,10 @@ pub(super) fn end_measuring(asked: &HashSet<Option<String>>) {
 
 #[cfg(test)]
 pub(super) fn clear_failed() {
-    REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).failed.clear();
+    registry().lock().unwrap_or_else(|e| e.into_inner()).failed.clear();
 }
 
 #[cfg(test)]
 pub(super) fn set_failed(failed: HashSet<Option<String>>) {
-    REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).failed = failed;
+    registry().lock().unwrap_or_else(|e| e.into_inner()).failed = failed;
 }
