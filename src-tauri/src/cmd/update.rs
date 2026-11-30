@@ -4,9 +4,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use tauri::Emitter;
-
-use crate::cmd::{AppState, CachedManifest};
+use crate::cmd::{emit_progress, lock, AppState, CachedManifest};
 use crate::config::Settings;
 use crate::source::{self, Wire};
 use crate::trust::Payload;
@@ -32,7 +30,7 @@ pub async fn check(state: tauri::State<'_, Arc<AppState>>) -> Result<CheckView, 
         )
         .map_err(CmdError::from)?;
         // cache before evaluating: even if the local diff fails, the fetched manifest is kept
-        *st.manifest_cache.lock().unwrap() = Some(CachedManifest {
+        *lock(&st.manifest_cache) = Some(CachedManifest {
             repo: settings.source_repo.clone(),
             tag_name: tag.clone(),
             manifest: manifest.clone(),
@@ -72,7 +70,7 @@ pub async fn replan(state: tauri::State<'_, Arc<AppState>>) -> Result<CheckView,
         let settings = Settings::load();
         // clone out and drop the lock — evaluate re-hashes files and must not hold it
         let (tag_name, manifest) = {
-            let guard = st.manifest_cache.lock().unwrap();
+            let guard = lock(&st.manifest_cache);
             let cached = guard
                 .as_ref()
                 .filter(|c| c.repo == settings.source_repo)
@@ -126,9 +124,7 @@ pub async fn apply(
         let wire = Wire::open(&settings, &settings.source_repo, Payload::Mod, tag.as_deref())
             .map_err(CmdError::from)?;
         // the engine's progress ticks go straight to the webview
-        let emit = |p: engine::OpProgress| {
-            let _ = app.emit("op-progress", p);
-        };
+        let emit = emit_progress(&app);
         // A selection restricts the run to named dests — the files view restoring Phoenix files
         // the user changed. Without one this is the ordinary apply, which never touches a pinned
         // dest; with one, naming a pinned dest IS the user taking the pin back, so it is dropped
@@ -139,35 +135,7 @@ pub async fn apply(
             let _ = crate::keep::unpin_all(&game_dir, sel);
         }
         if let Ok(r) = &report {
-            // the installed manifest is the freshest there is (install fetches its own) — keep
-            // the replan cache in step, so the UI's post-apply refresh is a no-network replan
-            // that can't diff against a manifest older than what was just installed
-            *st.manifest_cache.lock().unwrap() = Some(CachedManifest {
-                repo: settings.source_repo.clone(),
-                tag_name: r.tag.clone(),
-                manifest: r.manifest.clone(),
-            });
-            // warm the asset cache (unselected variants, disabled toggles) DETACHED — optional
-            // content can be hundreds of MB and must not delay the install result / Play unlock.
-            // Best-effort by design; uninstall and the next install cancel it via cancel_warm.
-            //
-            // Pinned to the release that was just installed, in both halves: the TAG the wire opens
-            // (so the bytes come from that release) and the MANIFEST the install verified (so the
-            // prune that follows is about the same release). An untagged wire made the warm resolve
-            // "latest" for itself, which is a different release the moment one is published between
-            // the check and this apply.
-            let (tag, manifest) = (r.tag.clone(), r.manifest.clone());
-            tauri::async_runtime::spawn_blocking(move || {
-                let settings = Settings::load();
-                // best-effort like the warm itself: a source that cannot be opened just means the
-                // optional content downloads on demand later. Its own wire, so a background warm
-                // that outlives the install gains failover without sharing the install's swaps.
-                let opened =
-                    Wire::open(&settings, &settings.source_repo, Payload::Mod, Some(&tag));
-                if let Ok(wire) = opened {
-                    install::warm_cache(&settings, &wire, &manifest);
-                }
-            });
+            st.cache_and_warm_shim(&settings.source_repo, r.tag.clone(), r.manifest.clone());
         }
         report
             .map(|r| InstallView {

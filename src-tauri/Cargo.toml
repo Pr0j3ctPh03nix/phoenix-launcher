@@ -42,6 +42,7 @@ zstd = "0.13"
 anyhow = "1"
 directories = "5"
 winreg = "0.52"
+ts-rs = { version = "12.0.1", features = ["serde-json-impl", "no-serde-warnings"] }
 
 [profile.release]
 opt-level = "s"

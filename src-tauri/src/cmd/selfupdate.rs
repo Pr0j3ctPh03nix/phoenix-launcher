@@ -4,7 +4,7 @@
 use anyhow::Result;
 use tauri::Emitter;
 
-use crate::cmd::AppState;
+use crate::cmd::{lock, AppState};
 use crate::config::Settings;
 use crate::source;
 use crate::trust::Payload;
@@ -41,7 +41,7 @@ pub async fn launcher_check(
         // Record the tag whether or not it is an update: this is the freshness key the "What's
         // new" launcher page checks its cached history against, and the common case — this build
         // IS the latest — is exactly the one where that history must open without a round trip.
-        *st.launcher_tag.lock().unwrap() = Some(tag);
+        *lock(&st.launcher_tag) = Some(tag);
         Ok(available.map(|a| LauncherUpdateView {
             tag: a.tag,
             version: a.version,
