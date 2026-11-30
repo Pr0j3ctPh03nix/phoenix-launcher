@@ -5,6 +5,11 @@ use std::path::{Path, PathBuf};
 
 const STATE_FILE: &str = ".phoenix-state.json";
 
+fn load_json_opt<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
 fn load_json_opt_or_quarantine<T: DeserializeOwned>(path: &Path) -> Option<T> {
     let text = std::fs::read_to_string(path).ok()?;
     match serde_json::from_str(&text) {
@@ -14,6 +19,10 @@ fn load_json_opt_or_quarantine<T: DeserializeOwned>(path: &Path) -> Option<T> {
             None
         }
     }
+}
+
+pub(crate) fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
+    load_json_opt(path).unwrap_or_default()
 }
 
 pub(crate) fn load_json_or_quarantine<T: DeserializeOwned + Default>(path: &Path) -> T {
@@ -49,6 +58,10 @@ impl InstalledState {
     }
 
     pub fn load(game_dir: &Path) -> Option<Self> {
+        load_json_opt(&Self::path(game_dir))
+    }
+
+    pub fn load_or_quarantine(game_dir: &Path) -> Option<Self> {
         load_json_opt_or_quarantine(&Self::path(game_dir))
     }
 
@@ -92,9 +105,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(InstalledState::path(&dir), b"{ not json").unwrap();
         assert!(InstalledState::load(&dir).is_none());
+        assert!(InstalledState::path(&dir).exists());
+        assert!(!dir.join(".phoenix-state.json.bak").exists());
+        assert!(InstalledState::load_or_quarantine(&dir).is_none());
         assert!(!InstalledState::path(&dir).exists());
         assert!(dir.join(".phoenix-state.json.bak").exists());
-        assert!(InstalledState::load(&dir).is_none());
+        assert!(InstalledState::load_or_quarantine(&dir).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

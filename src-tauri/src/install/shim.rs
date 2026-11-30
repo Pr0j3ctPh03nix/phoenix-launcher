@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -49,7 +49,6 @@ struct Ctx {
     prev_dests: HashSet<String>,
     trust_prev: bool,
     prev_winmm_created: bool,
-    prev_restored: Vec<String>,
     user_changed: HashSet<String>,
 }
 
@@ -57,7 +56,21 @@ struct CommitJob<'a> {
     staged: &'a [(&'a FileEntry, PathBuf)],
     removals: &'a [String],
     resolved: &'a [FileEntry],
+    statuses: &'a [engine::FileStatus],
+    prev: Option<&'a InstalledState>,
+    partial: bool,
     manifest: &'a Manifest,
+}
+
+struct StateUpdate<'a> {
+    manifest: &'a Manifest,
+    resolved: &'a [FileEntry],
+    statuses: &'a [engine::FileStatus],
+    prev: Option<&'a InstalledState>,
+    partial: bool,
+    written: &'a [String],
+    removed: &'a [String],
+    newly_restored: &'a [String],
 }
 
 fn select_shim_work<'a>(
@@ -110,7 +123,6 @@ fn build_ctx(
         .map(|s| s.files.iter().map(|f| f.dest.clone()).collect())
         .unwrap_or_default();
     let prev_winmm_created = prev.map(|s| s.winmm_orig_created).unwrap_or(false);
-    let prev_restored: Vec<String> = prev.map(|s| s.restored.clone()).unwrap_or_default();
     let trust_prev = prev.is_some()
         || (!shim_cache_used(game_dir)
             && !game_dir.join(WINMM_ORIG).exists()
@@ -128,7 +140,6 @@ fn build_ctx(
         prev_dests,
         trust_prev,
         prev_winmm_created,
-        prev_restored,
     }
 }
 
@@ -140,9 +151,9 @@ pub fn install(
     only: Option<&HashSet<String>>,
 ) -> Result<InstallReport> {
     let game_dir = settings.resolve_game_dir()?;
-    let release = wire.release();
     let manifest = wire.manifest()?;
-    let prev = InstalledState::load(&game_dir);
+    let release = wire.release();
+    let prev = InstalledState::load_or_quarantine(&game_dir);
 
     let resolved = engine::resolve(&manifest, &settings.selections);
     let statuses = engine::plan(&game_dir, &resolved, prev.as_ref(), &manifest.remove);
@@ -154,19 +165,23 @@ pub fn install(
     seed_cache(&cache, &game_dir, &resolved, &statuses);
 
     if to_write.is_empty() && removals.is_empty() {
-        let prev_winmm_created = prev.as_ref().map(|s| s.winmm_orig_created).unwrap_or(false);
-        let restored: Vec<String> = prev
-            .as_ref()
-            .map(|s| {
-                s.restored
-                    .iter()
-                    .filter(|d| !resolved.iter().any(|f| &f.dest == *d))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        write_state(&game_dir, &manifest, &resolved, prev_winmm_created, restored)
-            .map_err(|e| e.context("could not record the install state"))?;
+        write_state(
+            &game_dir,
+            StateUpdate {
+                manifest: &manifest,
+                resolved: &resolved,
+                statuses: &statuses,
+                prev: prev.as_ref(),
+                partial: only.is_some(),
+                written: &[],
+                removed: &[],
+                newly_restored: &[],
+            },
+        )
+        .map_err(|e| e.context("could not record the install state"))?;
+        if only.is_none() {
+            engine::ratchet_installed(settings, crate::trust::Payload::Mod, &manifest);
+        }
         return Ok(InstallReport {
             version: manifest.version.clone(),
             tag: release.tag_name.clone(),
@@ -197,6 +212,9 @@ pub fn install(
         staged: &staged,
         removals: &removals,
         resolved: &resolved,
+        statuses: &statuses,
+        prev: prev.as_ref(),
+        partial: only.is_some(),
         manifest: &manifest,
     };
     let mut committed: Vec<Committed> = Vec::new();
@@ -205,7 +223,9 @@ pub fn install(
         Ok((written, removed)) => {
             let _ = std::fs::remove_dir_all(&staging);
             let _ = std::fs::remove_dir_all(game_dir.join(BACKUP_DIR));
-            engine::ratchet_installed(settings, crate::trust::Payload::Mod, &manifest);
+            if only.is_none() {
+                engine::ratchet_installed(settings, crate::trust::Payload::Mod, &manifest);
+            }
             Ok(InstallReport {
                 version: manifest.version.clone(),
                 tag: release.tag_name.clone(),
@@ -246,13 +266,7 @@ fn commit(
     }
 
     let mut removed = Vec::new();
-    let managed: HashSet<&str> = job.resolved.iter().map(|f| f.dest.as_str()).collect();
-    let mut restored_dests: Vec<String> = ctx
-        .prev_restored
-        .iter()
-        .filter(|d| !managed.contains(d.as_str()) && !job.removals.contains(d))
-        .cloned()
-        .collect();
+    let mut newly_restored = Vec::new();
     for dest in job.removals {
         let target = ctx.game_dir.join(dest);
         let vanilla = ctx.vanilla_root.join(dest);
@@ -273,32 +287,124 @@ fn commit(
             std::fs::rename(&vanilla, &target)
                 .with_context(|| format!("restoring vanilla {dest}"))?;
             committed.push(Committed::VanillaRestored { target, vanilla });
-            restored_dests.push(dest.clone());
+            newly_restored.push(dest.clone());
         }
     }
 
-    write_state(&ctx.game_dir, job.manifest, job.resolved, ctx.prev_winmm_created, restored_dests)?;
+    write_state(
+        &ctx.game_dir,
+        StateUpdate {
+            manifest: job.manifest,
+            resolved: job.resolved,
+            statuses: job.statuses,
+            prev: job.prev,
+            partial: job.partial,
+            written: &written,
+            removed: &removed,
+            newly_restored: &newly_restored,
+        },
+    )?;
 
     Ok((written, removed))
 }
 
-fn write_state(
-    game_dir: &Path,
-    manifest: &Manifest,
-    resolved: &[FileEntry],
-    winmm_orig_created: bool,
-    restored: Vec<String>,
-) -> Result<()> {
-    let state = InstalledState {
-        version: manifest.version.clone(),
-        files: resolved
+fn write_state(game_dir: &Path, u: StateUpdate<'_>) -> Result<()> {
+    let winmm_orig_created = u.prev.map(|s| s.winmm_orig_created).unwrap_or(false);
+    let removed_set: HashSet<&str> = u.removed.iter().map(String::as_str).collect();
+    let (version, files, restored) = if u.partial {
+        let written_set: HashSet<&str> = u.written.iter().map(String::as_str).collect();
+        let up_to_date_set: HashSet<&str> = u
+            .statuses
+            .iter()
+            .filter(|s| s.action == engine::Action::UpToDate)
+            .map(|s| s.dest.as_str())
+            .collect();
+        let mut files: Vec<InstalledFile> = u
+            .prev
+            .map(|p| {
+                p.files
+                    .iter()
+                    .filter(|f| !removed_set.contains(f.dest.as_str()))
+                    .map(|f| InstalledFile { dest: f.dest.clone(), sha256: f.sha256.clone() })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut idx: HashMap<String, usize> =
+            files.iter().enumerate().map(|(i, f)| (f.dest.clone(), i)).collect();
+        for fe in u.resolved {
+            if written_set.contains(fe.dest.as_str()) || up_to_date_set.contains(fe.dest.as_str()) {
+                if let Some(&i) = idx.get(&fe.dest) {
+                    files[i].sha256 = fe.sha256.clone();
+                } else {
+                    idx.insert(fe.dest.clone(), files.len());
+                    files.push(InstalledFile {
+                        dest: fe.dest.clone(),
+                        sha256: fe.sha256.clone(),
+                    });
+                }
+            }
+        }
+        if u.prev.is_none() && files.is_empty() {
+            return Ok(());
+        }
+        let version = match u.prev {
+            Some(p) => p.version.clone(),
+            None => u.manifest.version.clone(),
+        };
+        let mut restored: Vec<String> = u
+            .prev
+            .map(|s| {
+                s.restored
+                    .iter()
+                    .filter(|d| {
+                        let ds = d.as_str();
+                        !written_set.contains(ds)
+                            && !up_to_date_set.contains(ds)
+                            && !removed_set.contains(ds)
+                            && !u.newly_restored.contains(d)
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        restored.extend(u.newly_restored.iter().cloned());
+        (version, files, restored)
+    } else {
+        let managed: HashSet<&str> = u.resolved.iter().map(|f| f.dest.as_str()).collect();
+        let files = u
+            .resolved
             .iter()
             .map(|f| InstalledFile { dest: f.dest.clone(), sha256: f.sha256.clone() })
-            .collect(),
-        winmm_orig_created,
-        restored,
+            .collect();
+        let mut restored: Vec<String> = u
+            .prev
+            .map(|s| {
+                s.restored
+                    .iter()
+                    .filter(|d| {
+                        !managed.contains(d.as_str())
+                            && !removed_set.contains(d.as_str())
+                            && !u.newly_restored.contains(d)
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        restored.extend(u.newly_restored.iter().cloned());
+        (u.manifest.version.clone(), files, restored)
     };
+    let state = InstalledState { version, files, winmm_orig_created, restored };
     state.save(game_dir).context("writing install state")
+}
+
+fn unique_backup_path(root: &Path, dest: &str) -> PathBuf {
+    let mut candidate = root.join(dest);
+    let mut n = 1u64;
+    while std::fs::symlink_metadata(&candidate).is_ok() {
+        candidate = root.join(format!("{dest}.{n}"));
+        n += 1;
+    }
+    candidate
 }
 
 fn back_up(ctx: &Ctx, dest: &str, target: &Path) -> Result<PathBuf> {
@@ -307,10 +413,13 @@ fn back_up(ctx: &Ctx, dest: &str, target: &Path) -> Result<PathBuf> {
     let vanilla = ctx.vanilla_root.join(dest);
     let to = if !ctx.trust_prev || ours {
         ctx.backup_root.join(dest)
-    } else if !vanilla.exists() {
+    } else if !ctx.prev_dests.contains(dest)
+        && !ctx.user_changed.contains(dest)
+        && !vanilla.exists()
+    {
         vanilla
     } else {
-        ctx.user_root.join(dest)
+        unique_backup_path(&ctx.user_root, dest)
     };
     if let Some(p) = to.parent() {
         std::fs::create_dir_all(p)?;
@@ -465,7 +574,7 @@ mod tests {
     fn a_refused_manifest_fails_the_source_over() {
         let dir = tempdir("failover-manifest");
         let (m, assets) = basic_release();
-        let mut tampered = Fake::new("v1.0.0", &m, assets.clone());
+        let mut tampered = Fake::new("v6.6.6", &m, assets.clone());
         tampered
             .assets
             .insert("manifest.json".to_string(), m.replace("1.0.0", "6.6.6").into_bytes());
@@ -478,6 +587,7 @@ mod tests {
             .expect("the second source serves a manifest this launcher can believe");
 
         assert_eq!(r.version, "1.0.0", "the version installed is the one that verified");
+        assert_eq!(r.tag, "v1.0.0", "the tag comes from the verified source after failover");
         assert!(
             a.calls.lock().unwrap().is_empty(),
             "nothing is installed from the source that was refused"
@@ -604,7 +714,6 @@ mod tests {
             trust_prev: true,
             user_changed: HashSet::new(),
             prev_winmm_created: false,
-            prev_restored: Vec::new(),
         };
         let staged = vec![(&fe, dir.join(STAGING_DIR).join("s0"))];
         let resolved = vec![fe.clone()];
@@ -612,6 +721,9 @@ mod tests {
             staged: &staged,
             removals: &[],
             resolved: &resolved,
+            statuses: &[],
+            prev: None,
+            partial: false,
             manifest: &manifest,
         };
 
@@ -979,6 +1091,93 @@ mod tests {
         );
         assert!(r.deleted.contains(&untouched), "the untouched file still reverts");
         assert!(!dir.join(&untouched).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn user_edited_phoenix_file_goes_to_user_dir_without_poisoning_vanilla_or_clobbering() {
+        let dir = tempdir("user-backup-no-poison");
+        let (m, assets) = basic_release();
+        let dl = arc(Fake::new("v1.0.0", &m, assets));
+        install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+
+        let dest = "game/dota/a.vpk";
+        std::fs::write(dir.join(dest), b"USER EDIT 1").unwrap();
+        install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+
+        assert!(!dir.join(VANILLA_DIR).join(dest).exists());
+        assert_eq!(std::fs::read(dir.join(USER_DIR).join(dest)).unwrap(), b"USER EDIT 1");
+
+        std::fs::write(dir.join(dest), b"USER EDIT 2").unwrap();
+        install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+
+        assert!(!dir.join(VANILLA_DIR).join(dest).exists());
+        assert_eq!(std::fs::read(dir.join(USER_DIR).join(dest)).unwrap(), b"USER EDIT 1");
+        assert_eq!(
+            std::fs::read(dir.join(USER_DIR).join(format!("{dest}.1"))).unwrap(),
+            b"USER EDIT 2"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn partial_apply_preserves_version_and_merges_only_touched_state_entries() {
+        let dir = tempdir("partial-state-merge");
+        let m1 = serde_json::json!({
+            "version": "1.0.0",
+            "files": [
+                file_json("winmm.dll", "game/bin/win64/winmm.dll", b"dll1"),
+                file_json("a.vpk", "game/dota/a.vpk", b"vpk1"),
+                file_json("old.vpk", "game/dota/old.vpk", b"old1"),
+            ]
+        })
+        .to_string();
+        let dl1 = arc(Fake::new(
+            "v1.0.0",
+            &m1,
+            vec![("winmm.dll", b"dll1"), ("a.vpk", b"vpk1"), ("old.vpk", b"old1")],
+        ));
+        install(&settings(&dir), &mod_wire(dl1), None, None, None).unwrap();
+
+        std::fs::write(dir.join("game/dota/a.vpk"), b"user-edit").unwrap();
+
+        let m2 = serde_json::json!({
+            "version": "2.0.0",
+            "files": [
+                file_json("winmm.dll", "game/bin/win64/winmm.dll", b"dll2"),
+                file_json("a.vpk", "game/dota/a.vpk", b"vpk2"),
+                file_json("new.vpk", "game/dota/new.vpk", b"new2"),
+            ]
+        })
+        .to_string();
+        let dl2 = arc(Fake::new(
+            "v2.0.0",
+            &m2,
+            vec![("winmm.dll", b"dll2"), ("a.vpk", b"vpk2"), ("new.vpk", b"new2")],
+        ));
+        let only: HashSet<String> = ["game/dota/a.vpk".to_string()].into_iter().collect();
+        let r = install(&settings(&dir), &mod_wire(dl2.clone()), None, None, Some(&only)).unwrap();
+        assert_eq!(r.written, vec!["game/dota/a.vpk".to_string()]);
+        assert!(r.removed.is_empty());
+
+        let st = InstalledState::load(&dir).unwrap();
+        assert_eq!(st.version, "1.0.0");
+        let by_dest: HashMap<&str, &str> =
+            st.files.iter().map(|f| (f.dest.as_str(), f.sha256.as_str())).collect();
+        assert_eq!(by_dest.get("game/dota/a.vpk").copied(), Some(sha(b"vpk2").as_str()));
+        assert_eq!(by_dest.get("game/bin/win64/winmm.dll").copied(), Some(sha(b"dll1").as_str()));
+        assert_eq!(by_dest.get("game/dota/old.vpk").copied(), Some(sha(b"old1").as_str()));
+        assert!(!by_dest.contains_key("game/dota/new.vpk"));
+
+        let r2 = install(&settings(&dir), &mod_wire(dl2), None, None, Some(&only)).unwrap();
+        assert!(r2.written.is_empty() && r2.removed.is_empty());
+        let st2 = InstalledState::load(&dir).unwrap();
+        assert_eq!(st2.version, "1.0.0");
+        let by_dest2: HashMap<&str, &str> =
+            st2.files.iter().map(|f| (f.dest.as_str(), f.sha256.as_str())).collect();
+        assert_eq!(by_dest2.get("game/bin/win64/winmm.dll").copied(), Some(sha(b"dll1").as_str()));
+        assert_eq!(by_dest2.get("game/dota/old.vpk").copied(), Some(sha(b"old1").as_str()));
+        assert!(!by_dest2.contains_key("game/dota/new.vpk"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

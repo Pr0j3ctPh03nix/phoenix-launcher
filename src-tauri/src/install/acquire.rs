@@ -55,16 +55,46 @@ impl Acq<'_> {
 struct Inflight(String);
 
 impl Inflight {
-    fn acquire(sha256: &str) -> Self {
+    fn acquire(sha256: &str, keep_going: &mut dyn FnMut() -> bool) -> Result<Self> {
         loop {
+            if !keep_going() {
+                return Err(anyhow::Error::new(engine::Cancelled));
+            }
             if INFLIGHT
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(sha256.to_string())
             {
-                return Self(sha256.to_string());
+                return Ok(Self(sha256.to_string()));
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
+struct TempCleanup {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempCleanup {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempCleanup {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }
@@ -420,7 +450,8 @@ pub(super) fn obtain_acq(
             obtain_to_cache(cache, wire, name, sha256, *size, chunk, keep_going).map(drop)
         }
         Acq::Bundle { bundle, wanted } => {
-            let _guard = Inflight::acquire(&format!("bundle:{}", bundle.psha256));
+            let _guard =
+                Inflight::acquire(&format!("bundle:{}", bundle.psha256), &mut *keep_going)?;
             let missing: HashSet<&str> = wanted
                 .iter()
                 .filter(|(sha, size)| !cache_ok(&cache.join(sha), sha, *size))
@@ -467,21 +498,15 @@ fn extract_members(
         let keep = wanted.contains(m.as_str());
         let mut out = if keep {
             let tmp = cache.join(format!("{m}.tmp"));
-            Some((
-                std::fs::File::create(&tmp)
-                    .with_context(|| format!("creating a cache entry for {m}"))?,
-                tmp,
-                sha2::Sha256::new(),
-            ))
+            let f = std::fs::File::create(&tmp)
+                .with_context(|| format!("creating a cache entry for {m}"))?;
+            Some((f, TempCleanup::new(tmp), sha2::Sha256::new()))
         } else {
             None
         };
         let mut left = size;
         while left > 0 {
             if !keep_going() {
-                if let Some((_, tmp, _)) = out {
-                    let _ = std::fs::remove_file(&tmp);
-                }
                 bail!("bundle decode aborted");
             }
             let want = buf.len().min(left as usize);
@@ -489,9 +514,6 @@ fn extract_members(
                 .read(&mut buf[..want])
                 .with_context(|| format!("decoding bundle {}", bundle.name))?;
             if n == 0 {
-                if let Some((_, tmp, _)) = out {
-                    let _ = std::fs::remove_file(&tmp);
-                }
                 bail!(
                     "bundle {} ran out mid-member: the decoded stream is shorter than the \
                      manifest declares — a broken release, refetching cannot fix it",
@@ -505,22 +527,26 @@ fn extract_members(
             }
             left -= n as u64;
         }
-        if let Some((f, tmp, hasher)) = out {
+        if let Some((f, mut tmp, hasher)) = out {
             drop(f);
             let got = hex::encode(hasher.finalize());
             if got != *m {
-                let _ = std::fs::remove_file(&tmp);
                 bail!(
                     "bundle {} member decoded with hash {got}, manifest says {m} — the packed \
                      asset verified clean, so this is a broken release; not retrying",
                     bundle.name
                 );
             }
-            std::fs::rename(&tmp, cache.join(m.as_str()))
+            std::fs::rename(tmp.path(), cache.join(m.as_str()))
                 .with_context(|| format!("caching bundle member {m}"))?;
+            tmp.disarm();
         }
     }
-    if dec.read(&mut buf[..1]).unwrap_or(1) != 0 {
+    if dec
+        .read(&mut buf[..1])
+        .with_context(|| format!("finishing bundle {}", bundle.name))?
+        != 0
+    {
         bail!(
             "bundle {} decodes past its declared members — a broken release, refetching cannot \
              fix it",
@@ -535,7 +561,7 @@ fn materialize_empty(cache: &Path, sha256: &str) -> Result<PathBuf> {
     if sha256 != EMPTY_SHA256 {
         bail!("manifest lists a 0-byte entry with sha256 {sha256}, not the empty hash");
     }
-    if !cpath.exists() {
+    if !std::fs::metadata(&cpath).is_ok_and(|m| m.is_file() && m.len() == 0) {
         std::fs::write(&cpath, b"").context("creating an empty cache entry")?;
     }
     Ok(cpath)
@@ -575,7 +601,7 @@ fn obtain_to_cache(
     if size == 0 {
         return materialize_empty(cache, sha256);
     }
-    let _guard = Inflight::acquire(sha256);
+    let _guard = Inflight::acquire(sha256, &mut *keep_going)?;
     if cache_ok(&cpath, sha256, size) {
         return Ok(cpath);
     }
@@ -714,5 +740,59 @@ fn attempt_source(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testutil::{pack, sha, tempdir};
+    use super::*;
+
+    #[test]
+    fn materialize_empty_overwrites_non_empty_corrupt_cache_file() {
+        let dir = tempdir("acq-empty-corrupt");
+        let cpath = dir.join(EMPTY_SHA256);
+        std::fs::write(&cpath, b"corrupt non-empty").unwrap();
+
+        materialize_empty(&dir, EMPTY_SHA256).unwrap();
+        assert_eq!(std::fs::metadata(&cpath).unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inflight_acquire_respects_cancellation() {
+        let key = "test-inflight-cancel-key";
+        let _held = Inflight::acquire(key, &mut || true).unwrap();
+        let err = match Inflight::acquire(key, &mut || false) {
+            Ok(_) => panic!("expected cancellation"),
+            Err(e) => e,
+        };
+        assert!(err.chain().any(|c| c.downcast_ref::<engine::Cancelled>().is_some()));
+    }
+
+    #[test]
+    fn extract_members_cleans_up_tmp_file_on_decode_error() {
+        let dir = tempdir("acq-extract-cleanup");
+        let big: Vec<u8> =
+            (0..500_000u32).map(|i| (i.wrapping_mul(2654435761) % 251) as u8).collect();
+        let (packed, psha, dsize) = pack(&[&big]);
+        let member_sha = sha(&big);
+        let packed_path = dir.join(&psha);
+        std::fs::write(&packed_path, &packed[..packed.len() / 2]).unwrap();
+
+        let bundle = Bundle {
+            name: "b0.phxb".into(),
+            codec: "zstd".into(),
+            psize: packed.len() as u64,
+            psha256: psha,
+            size: dsize,
+            members: vec![member_sha.clone()],
+        };
+        let wanted: HashSet<&str> = [member_sha.as_str()].into_iter().collect();
+        let sizes: HashMap<&str, u64> = [(member_sha.as_str(), big.len() as u64)].into_iter().collect();
+
+        assert!(extract_members(&dir, &packed_path, &bundle, &wanted, &sizes, &mut || true).is_err());
+        assert!(!dir.join(format!("{member_sha}.tmp")).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
