@@ -39,6 +39,10 @@ impl KeepList {
     }
 
     pub fn load(game_dir: &Path) -> Self {
+        crate::state::load_json(&Self::path(game_dir))
+    }
+
+    pub fn load_or_quarantine(game_dir: &Path) -> Self {
         crate::state::load_json_or_quarantine(&Self::path(game_dir))
     }
 
@@ -56,16 +60,21 @@ impl KeepList {
         if p.mine() != mine {
             return false;
         }
-        match (p.theirs(), theirs_now) {
-            (Some(was), Some(now)) => was == now,
-            _ => true,
+        match (p, theirs_now) {
+            (Pin::Mine(_), _) | (_, None) => true,
+            (Pin::Full { theirs: Some(was), .. }, Some(now)) => was.as_str() == now,
+            (Pin::Full { theirs: None, .. }, Some(_)) => false,
         }
     }
 
     pub fn superseded(&self, dest: &str, mine: &str, theirs_now: Option<&str>) -> bool {
         let Some(p) = self.files.get(dest) else { return false };
-        match (p.mine() == mine, p.theirs(), theirs_now) {
-            (true, Some(was), Some(now)) => was != now,
+        if p.mine() != mine {
+            return false;
+        }
+        match (p, theirs_now) {
+            (Pin::Full { theirs: Some(was), .. }, Some(now)) => was.as_str() != now,
+            (Pin::Full { theirs: None, .. }, Some(_)) => true,
             _ => false,
         }
     }
@@ -81,7 +90,7 @@ impl KeepList {
 }
 
 pub fn unpin_all(game_dir: &Path, dests: &std::collections::HashSet<String>) -> Result<()> {
-    let mut k = KeepList::load(game_dir);
+    let mut k = KeepList::load_or_quarantine(game_dir);
     let before = k.files.len();
     k.files.retain(|d, _| !dests.contains(d));
     if k.files.len() != before {
@@ -96,7 +105,7 @@ pub fn pin_all(
     path_of: impl Fn(&str) -> PathBuf,
     expected: impl Fn(&str) -> Option<String>,
 ) -> Result<u32> {
-    let mut k = KeepList::load(game_dir);
+    let mut k = KeepList::load_or_quarantine(game_dir);
     let mut n = 0;
     for dest in dests {
         let Ok(mine) = crate::verify::sha256_file_cached(&path_of(dest)) else { continue };
@@ -159,8 +168,28 @@ mod tests {
         let dir = tempdir("corrupt");
         std::fs::write(KeepList::path(&dir), b"{ not json").unwrap();
         assert!(KeepList::load(&dir).files.is_empty());
+        assert!(KeepList::path(&dir).exists());
+        assert!(!dir.join(".phoenix-keep.json.bak").exists());
+        assert!(KeepList::load_or_quarantine(&dir).files.is_empty());
         assert!(!KeepList::path(&dir).exists());
         assert!(dir.join(".phoenix-keep.json.bak").exists(), "the evidence is kept");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn offline_pin_without_theirs_expires_online_while_legacy_pin_holds() {
+        let mut k = KeepList::default();
+        k.pin("offline.vpk", "aa", None);
+        k.files.insert("legacy.vpk".into(), Pin::Mine("bb".into()));
+
+        assert!(k.is_kept("offline.vpk", "aa", None));
+        assert!(!k.superseded("offline.vpk", "aa", None));
+        assert!(!k.is_kept("offline.vpk", "aa", Some("theirs-v1")));
+        assert!(k.superseded("offline.vpk", "aa", Some("theirs-v1")));
+        assert!(!k.superseded("offline.vpk", "other", Some("theirs-v1")));
+
+        assert!(k.is_kept("legacy.vpk", "bb", None));
+        assert!(k.is_kept("legacy.vpk", "bb", Some("theirs-v1")));
+        assert!(!k.superseded("legacy.vpk", "bb", Some("theirs-v1")));
     }
 }

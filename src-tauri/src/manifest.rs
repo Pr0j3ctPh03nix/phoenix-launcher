@@ -330,15 +330,39 @@ impl Manifest {
     ///
     /// No B-number — see `validate_hashes`.
     fn validate_dests(&self) -> Result<()> {
-        let mut seen = std::collections::HashSet::new();
-        let installable = self.files.iter().map(|f| f.dest.as_str()).chain(
-            self.options.iter().flat_map(|o| {
-                o.dest.as_deref().into_iter().chain(o.files.iter().map(|f| f.dest.as_str()))
-            }),
-        );
-        for dest in installable {
-            if !seen.insert(dest) {
-                bail_invalid(format!("two entries install to the same dest {dest}"))?;
+        let mut dests: Vec<(&str, String)> = Vec::new();
+        for f in &self.files {
+            dests.push((f.dest.as_str(), f.dest.to_ascii_lowercase()));
+        }
+        for o in &self.options {
+            match o.kind {
+                OptionKind::Choice => {
+                    if let Some(d) = &o.dest {
+                        dests.push((d.as_str(), d.to_ascii_lowercase()));
+                    }
+                }
+                OptionKind::Toggle => {
+                    for f in &o.files {
+                        dests.push((f.dest.as_str(), f.dest.to_ascii_lowercase()));
+                    }
+                }
+            }
+        }
+        let mut seen = std::collections::HashSet::with_capacity(dests.len());
+        for (orig, lower) in &dests {
+            if !seen.insert(lower.as_str()) {
+                bail_invalid(format!("two entries install to the same dest {orig}"))?;
+            }
+        }
+        for (orig, lower) in &dests {
+            let mut cur = lower.as_str();
+            while let Some((parent, _)) = cur.rsplit_once('/') {
+                if seen.contains(parent) {
+                    bail_invalid(format!(
+                        "dest {orig} conflicts with another entry at directory prefix {parent}"
+                    ))?;
+                }
+                cur = parent;
             }
         }
         Ok(())
@@ -369,13 +393,24 @@ impl Manifest {
     /// entry names — NOT entry names against each other, which schema 2 never promised (two
     /// dests may legitimately share one asset).
     fn validate_bundles(&self) -> Result<()> {
-        let size_of: HashMap<&str, u64> =
-            self.payload_entries().map(|(_, sha, size)| (sha, size)).collect();
+        let mut size_of: HashMap<&str, u64> = HashMap::new();
+        for (_, sha, size) in self.payload_entries() {
+            if let Some(&prev) = size_of.get(sha) {
+                if prev != size {
+                    bail_invalid(format!(
+                        "entry {} has conflicting sizes ({prev} vs {size})",
+                        short_hash(sha)
+                    ))?;
+                }
+            } else {
+                size_of.insert(sha, size);
+            }
+        }
         let entry_names: std::collections::HashSet<&str> =
             self.payload_entries().filter_map(|(name, _, _)| name).collect();
 
         let mut names = std::collections::HashSet::new();
-        let mut all_members: HashMap<&str, &str> = HashMap::new(); // member -> first bundle
+        let mut all_members: HashMap<&str, &str> = HashMap::new();
         for b in &self.bundles {
             if !CODECS.contains(&b.codec.as_str()) {
                 return Err(anyhow!(UnsupportedCodec {
@@ -404,7 +439,12 @@ impl Manifest {
                 if all_members.insert(m.as_str(), b.name.as_str()).is_some() {
                     bail_invalid("B5: a hash appears in members more than once".to_string())?;
                 }
-                total += size;
+                total = total.checked_add(size).ok_or_else(|| {
+                    anyhow!(
+                        "refusing a broken release manifest — B2: {} member sizes overflow u64",
+                        b.name
+                    )
+                })?;
             }
             if total != b.size {
                 bail_invalid(format!(
@@ -462,26 +502,26 @@ fn check_dest(dest: &str) -> Result<()> {
     if dest.starts_with('/') || dest.starts_with('\\') {
         return reject("absolute path");
     }
-    // "C:/…" (drive-relative or absolute) and NTFS alternate data streams ("file:stream") both
-    // hide behind a colon, and neither can appear in a legitimate relative install path
+    if dest.contains('\\') {
+        return reject("backslash path separator");
+    }
     if dest.contains(':') {
         return reject("drive letter or alternate data stream");
     }
-    for raw in dest.split(['/', '\\']) {
+    if dest.contains(['*', '?', '"', '<', '>', '|']) || dest.chars().any(|c| c.is_control()) {
+        return reject("invalid filename character");
+    }
+    for raw in dest.split('/') {
         if raw == ".." {
             return reject("escapes the game root");
         }
         if raw.is_empty() {
             return reject("empty path component");
         }
-        // Win32 strips trailing spaces and dots from a path component BEFORE resolving it, so the
-        // device-name comparison below has to see what the filesystem will see, not what the
-        // manifest wrote: `GetFullPathName("C:\a\NUL ")` resolves to `\\.\NUL` (verified).
-        let part = raw.trim_end_matches([' ', '.']);
-        if part.is_empty() || part == ".." {
-            return reject("empty path component");
+        if raw.starts_with(' ') || raw.ends_with([' ', '.']) {
+            return reject("leading or trailing space or trailing dot");
         }
-        if is_reserved_device(part) {
+        if is_reserved_device(raw) {
             return reject("Windows reserved device name");
         }
     }
@@ -1130,5 +1170,83 @@ mod tests {
             let src = format!(r#"{{"schema":2,"version":"1.0.0","files":[],{tail}}}"#);
             assert!(Manifest::parse(src.as_bytes()).is_err(), "unchecked dest in: {tail}");
         }
+    }
+
+    #[test]
+    fn windows_illegal_dests_case_and_prefix_collisions_and_bundle_invariants_are_refused() {
+        let (a, b) = (hash("aa"), hash("bb"));
+        for bad in [
+            r"game\dota\x.vpk",
+            "game/dota/a*b.vpk",
+            "game/dota/a?b.vpk",
+            "game/dota/a\"b.vpk",
+            "game/dota/a<b.vpk",
+            "game/dota/a>b.vpk",
+            "game/dota/a|b.vpk",
+            "game/dota/a\tb.vpk",
+            "game/dota/a.vpk ",
+            "game/dota/ a.vpk",
+            "game/dota/a.vpk.",
+            "game/./a.vpk",
+        ] {
+            let src = format!(
+                r#"{{"schema":2,"version":"1.0.0","files":[
+                     {{"name":"a","dest":{},"sha256":"{a}","size":1}}]}}"#,
+                serde_json::to_string(bad).unwrap()
+            );
+            assert!(Manifest::parse(src.as_bytes()).is_err(), "dest {bad:?} must be refused");
+        }
+
+        let case_collision = format!(
+            r#"{{"schema":2,"version":"1.0.0","files":[
+                 {{"name":"a","dest":"game/dota/Foo.vpk","sha256":"{a}","size":1}},
+                 {{"name":"b","dest":"game/dota/foo.vpk","sha256":"{b}","size":2}}]}}"#
+        );
+        assert!(Manifest::parse(case_collision.as_bytes()).is_err());
+
+        for (d1, d2) in [
+            ("game/dota/dir", "game/dota/dir/file.vpk"),
+            ("game/dota/dir/file.vpk", "game/dota/dir"),
+            ("game/dota/Dir", "game/dota/dir/sub/file.vpk"),
+        ] {
+            let prefix_collision = format!(
+                r#"{{"schema":2,"version":"1.0.0","files":[
+                     {{"name":"a","dest":"{d1}","sha256":"{a}","size":1}},
+                     {{"name":"b","dest":"{d2}","sha256":"{b}","size":2}}]}}"#
+            );
+            assert!(
+                Manifest::parse(prefix_collision.as_bytes()).is_err(),
+                "prefix collision {d1} vs {d2} must be refused"
+            );
+        }
+
+        let inert_option_fields = format!(
+            r#"{{"schema":2,"version":"1.0.0","files":[
+                 {{"name":"a","dest":"game/dota/core.vpk","sha256":"{a}","size":1}}],
+               "options":[
+                 {{"id":"t","kind":"toggle","label":"T","default":false,
+                   "dest":"game/dota/core.vpk",
+                   "files":[{{"name":"b","dest":"game/dota/fx.vpk","sha256":"{b}","size":2}}]}}]}}"#
+        );
+        assert!(Manifest::parse(inert_option_fields.as_bytes()).is_ok());
+
+        let conflicting_sizes = format!(
+            r#"{{"schema":2,"version":"1.0.0","files":[
+                 {{"name":"a","dest":"game/dota/a.vpk","sha256":"{a}","size":1}},
+                 {{"name":"b","dest":"game/dota/b.vpk","sha256":"{a}","size":2}}]}}"#
+        );
+        assert!(Manifest::parse(conflicting_sizes.as_bytes()).is_err());
+
+        let big = u64::MAX - 5;
+        let overflow = format!(
+            r#"{{"schema":3,"version":"1.0.0",
+                 "files":[
+                   {{"dest":"game/dota/a.vpk","sha256":"{a}","size":{big}}},
+                   {{"dest":"game/dota/b.vpk","sha256":"{b}","size":10}}],
+                 "bundles":[{{"name":"b0.phxb","codec":"zstd","psize":1,"psha256":"{}",
+                              "size":4,"members":["{a}","{b}"]}}]}}"#,
+            hash("cc")
+        );
+        assert!(Manifest::parse(overflow.as_bytes()).is_err());
     }
 }

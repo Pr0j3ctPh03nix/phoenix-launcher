@@ -126,10 +126,11 @@ fn removal_action(
     dest: &str,
     prev_sha: &HashMap<&str, &str>,
 ) -> Option<Action> {
+    let Some(&expected) = prev_sha.get(dest) else {
+        return Some(Action::Remove);
+    };
     match verify::sha256_file_cached(&game_dir.join(dest)) {
-        Ok(h) if prev_sha.contains_key(dest) && prev_sha.get(dest).copied() != Some(h.as_str()) => {
-            None
-        }
+        Ok(h) if h != expected => None,
         _ => Some(Action::Remove),
     }
 }
