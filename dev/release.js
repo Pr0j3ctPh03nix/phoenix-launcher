@@ -22,13 +22,12 @@
 "use strict";
 const fs = require("fs");
 const path = require("path");
-const vm = require("vm");
 const { execFileSync } = require("child_process");
 
 const ROOT = path.join(__dirname, "..");
 const CHANGELOG = path.join(ROOT, "CHANGELOG.md");
-const MAIN_JS = path.join(ROOT, "frontend", "main.js");
-const SEP = "---"; // everything after the first one of these is the release body
+const NOTE_SECTIONS_JSON = path.join(ROOT, "frontend", "src", "notes", "sections.json");
+const SEP = "---";
 
 // The four places the version lives. Cargo.lock is one of them: CI builds `--locked`, so a lock
 // still naming the old version fails the release AFTER the version check has passed and the
@@ -65,24 +64,12 @@ const git = (...args) =>
   execFileSync("git", args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 
-// The sections the APP renders, read out of main.js rather than copied here: a heading it does not
-// recognize still ships, it just sinks below the known trio with no icon and no colour — a defect
-// with no symptom until someone opens What's new. Two literals, both ending at a `};` in column 0.
 function frontendSections() {
-  const src = fs.readFileSync(MAIN_JS, "utf8");
-  const lift = (name) => {
-    const m = src.match(new RegExp(`const ${name} = \\{[\\s\\S]*?\\n\\};`));
-    if (!m) die(`could not find ${name} in frontend/main.js — has it been renamed?`);
-    return m[0];
-  };
-  const ctx = {};
-  vm.runInNewContext(
-    `${lift("NOTE_SECTIONS")}\n${lift("NOTE_SECTION_ALIASES")}\n__out = { NOTE_SECTIONS, NOTE_SECTION_ALIASES };`,
-    ctx
-  );
-  const { NOTE_SECTIONS, NOTE_SECTION_ALIASES } = ctx.__out;
-  if (!NOTE_SECTION_ALIASES.added) die("the frontend's section table came out empty");
-  return { sections: NOTE_SECTIONS, aliases: NOTE_SECTION_ALIASES };
+  const data = JSON.parse(fs.readFileSync(NOTE_SECTIONS_JSON, "utf8"));
+  if (!data.aliases || !data.aliases.added || !data.sections) {
+    die("frontend/src/notes/sections.json is missing sections or aliases");
+  }
+  return { sections: data.sections, aliases: data.aliases };
 }
 
 // ---- the staging changelog ----

@@ -1,0 +1,30 @@
+{
+  "sections": {
+    "added": {
+      "cls": "sec-added",
+      "rank": 0,
+      "iconPath": "M6 2.25v7.5M2.25 6h7.5"
+    },
+    "fixed": {
+      "cls": "sec-fixed",
+      "rank": 1,
+      "iconPath": "M2 6.5l2.5 2.75L10 2.75"
+    },
+    "changed": {
+      "cls": "sec-changed",
+      "rank": 2,
+      "iconPath": "M1.75 4h6.75L6.25 1.75M10.25 8H3.5L5.75 10.25"
+    }
+  },
+  "aliases": {
+    "new": "added",
+    "changed": "changed",
+    "improved": "changed",
+    "improvements": "changed",
+    "added": "added",
+    "fixed": "fixed",
+    "fixes": "fixed",
+    "bugfixes": "fixed",
+    "bug fixes": "fixed"
+  }
+}

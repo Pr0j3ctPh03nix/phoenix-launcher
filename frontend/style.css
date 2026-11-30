@@ -1,82 +1,57 @@
-/* ================================================================
-   Phoenix Launcher — minimal
-   Near-black ground, one quiet column, hairline structure.
-   Meaning in color only: gold = action, verdigris = settled,
-   terracotta = error. Inter for text, JetBrains Mono for data.
-
-   Sizing is fluid: every size is in rem, and the root font-size
-   scales with the window (clamp on vmin, tunable in the html rule
-   below) — enlarge the window and the whole UI grows with it.
-   Hairlines (1px) stay crisp.
-   ================================================================ */
-
 @font-face { font-family: "Inter";  src: url("fonts/Inter-Regular.ttf");        font-weight: 400; }
 @font-face { font-family: "Inter";  src: url("fonts/Inter-SemiBold.ttf");       font-weight: 600; }
 @font-face { font-family: "Mono";   src: url("fonts/JetBrainsMono-Regular.ttf"); font-weight: 400; }
 
 :root {
-  --bg:        #0f0d12;   /* ground — ~15% lighter than the old near-black */
+  --bg:        #0f0d12;
   --bg-2:      #141218;
   --surface:   #1a171f;
   --line:      #26222e;
   --line-soft: rgba(255, 255, 255, 0.06);
 
   --text:      #e7e3da;
+  --text-body: #c2bcb1;
+  --text-item: #b7b1a6;
   --text-dim:  #928d84;
-  /* Was #5a564f — 2.65:1 on the ground, under the 4.5:1 floor and used for the smallest type in
-     the app, including the mono line that carries error diagnoses and the settings hints. The
-     quiet look survives at 5.1:1; being unreadable exactly when something has gone wrong does
-     not. Kept for genuinely decorative marks below. */
   --text-mute: #8d887e;
-  /* the old value, for non-text uses (the idle status dot, off-state switch tracks) where it is
-     a shape rather than something to read */
   --mark-mute: #5a564f;
 
   --gold:      #c9a86a;
   --gold-soft: #e6cf98;
-  --verd:      #62d0b4;   /* settled / at rest */
-  --terra:     #d47767;   /* error */
-  /* yours, kept by choice. Its own hue because it is NOT the same statement as verdigris: a kept
-     file is settled, but it is deliberately not what the release ships, and sharing the
-     up-to-date colour made "current" and "kept" indistinguishable in a column read at a glance. */
+  --verd:      #62d0b4;
+  --terra:     #d47767;
   --kept:      #a3c17e;
+  --extra:     #8e7fb8;
 
   --ease: cubic-bezier(0.16, 0.7, 0.3, 1);
+  --spin-dur: 0.75s;
 
-  /* ---- structural rhythm: retune the whole column from here ----
-     Every view pulls from these, so switching views never shifts content. */
-  --gap-head: 1.75rem;    /* header -> first content, identical in every view */
-  --band:     1.5rem;     /* content -> footer actions */
-  --gutter:   0.875rem;   /* right inset of a scroll area; its head matches, so the
-                             column's right edge holds with or without a scrollbar */
-  --marker:     0.8125rem;  /* dot slot: sized to the widest marker (the busy spinner), so
-                               swapping dot <-> spinner never nudges the text */
-  --marker-gap: 0.5625rem;  /* slot -> text. Brand and status share both, so their dots sit on
-                               one axis and their text on one left edge. */
-  --ctl-h:    2.75rem;    /* one control height: buttons, inputs, segments */
-  --btn-min:  9.5rem;     /* solid + ghost share it, so paired buttons match */
+  --gap-head:   1.75rem;
+  --band:       1.5rem;
+  --gutter:     0.875rem;
+  --marker:     0.8125rem;
+  --marker-gap: 0.5625rem;
+  --ctl-h:      2.75rem;
+  --btn-min:    9.5rem;
+  --gv-row:     2.125rem;
 
-  --r-sm: 0.375rem;       /* radii scale */
+  --r-sm: 0.375rem;
   --r:    0.4375rem;
   --r-lg: 0.625rem;
 }
 
-/* Fluid base: grows with the window, so type + spacing scale together.
-   Floor keeps it readable when shrunk; ceiling stops it ballooning. */
 html { font-size: clamp(16.5px, 2.4vmin, 21px); }
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
-/* generic hide — the loader overrides this to keep its opacity fade */
 .hidden { display: none !important; }
 
-/* ---- scrollbars: hairline-quiet, gold only under the hand ---- */
 ::-webkit-scrollbar { width: 0.625rem; height: 0.625rem; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
-  background: rgba(231, 227, 218, 0.09);      /* barely-there parchment */
+  background: rgba(231, 227, 218, 0.09);
   border-radius: 999px;
-  border: 3px solid transparent;               /* inset: thin pill, fatter hit area */
+  border: 3px solid transparent;
   background-clip: padding-box;
   min-height: 2.5rem;
 }
@@ -98,9 +73,6 @@ body {
   display: grid; place-items: center;
   background: radial-gradient(130% 120% at 50% 0%, #17141c 0%, #100e15 46%, var(--bg) 100%);
 }
-/* Viewport-derived size, NOT height:100% — a percentage height on this centered grid item
-   resolves against auto in WebView2, so only the max-height applied and the app overflowed the
-   window (clipped Back button). vw/vh are always definite. The 2.5rem keeps air at the edges. */
 .app { width: min(44rem, 100vw - 1rem); height: min(43rem, 100vh - 1rem); }
 
 .view {
@@ -109,22 +81,15 @@ body {
 }
 .view.hidden { display: none; }
 
-/* ---- staggered reveal ---- */
 .rise { opacity: 0; transform: translateY(0.375rem); }
 #view-main.revealed .rise { animation: rise 0.45s var(--ease) both; animation-delay: var(--d, 0s); }
 @keyframes rise { to { opacity: 1; transform: none; } }
 
-/* ---- header ---- */
-/* min-height keeps the header the same height across every view (the icon
-   button on main is the tallest thing), so content starts at the same y. */
 .head { display: flex; align-items: center; justify-content: space-between; min-height: 2rem; }
 .brand {
   display: inline-flex; align-items: center; gap: var(--marker-gap);
   font-size: 0.75rem; font-weight: 600; letter-spacing: 0.2125rem; color: var(--text-dim);
 }
-/* Dots are drawn by ::after inside a --marker-wide slot. Brand and status share that slot and
-   --marker-gap, so the two dots sit on one center axis and the brand text and the status word
-   start on one left edge — one column, not two. */
 .brand-dot, .status-dot { width: var(--marker); flex: none; display: grid; place-items: center; }
 .brand-dot::after, .status-dot::after {
   content: ""; border-radius: 50%;
@@ -150,9 +115,7 @@ body {
 .icon-btn:hover svg line, .icon-btn:hover svg path, .icon-btn:hover svg polyline, .icon-btn:hover svg .knob { stroke: var(--gold-soft); }
 .head-actions { display: flex; align-items: center; gap: 0.375rem; }
 
-/* ---- status: the quiet hero ---- */
 .status { display: flex; align-items: flex-start; gap: var(--marker-gap); padding: var(--gap-head) 0 var(--band); }
-/* the slot is fixed-width, so swapping the dot for the busy spinner never shifts the text */
 .status-dot { margin-top: 0.6875rem; }
 .status-dot::after { width: 0.5625rem; height: 0.5625rem; background: var(--mark-mute); }
 .status-lines { min-width: 0; }
@@ -163,8 +126,6 @@ body {
   font-family: "Mono", monospace; font-size: 0.78125rem; color: var(--text-mute);
   margin-top: 0.5625rem; line-height: 1.4; word-break: break-word;
 }
-/* the installed release's version as a pill (like .tag), not plain prose; it follows the
-   status color — gold while something is pending, verdigris when settled */
 .status-detail .dver {
   font-family: "Mono", monospace; font-size: 0.71875rem; line-height: 1.5; white-space: nowrap;
   color: var(--gold-soft); background: rgba(201, 168, 106, 0.09);
@@ -182,15 +143,14 @@ body {
 .status[data-kind="error"]  .status-word { color: var(--terra); }
 .status[data-kind="busy"]   .status-dot { margin-top: 0.5625rem; }
 .status[data-kind="busy"]   .status-dot::after {
-  box-sizing: border-box;   /* `*` does not match pseudo-elements — set it here */
+  box-sizing: border-box;
   width: 0.8125rem; height: 0.8125rem; background: transparent;
   border: 2px solid rgba(201, 168, 106, 0.25); border-top-color: var(--gold-soft);
-  box-shadow: none; animation: spin 0.7s linear infinite;
+  box-shadow: none; animation: spin var(--spin-dur) linear infinite;
 }
 .status[data-kind="busy"]   .status-word { color: var(--gold-soft); }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* ---- game download modal: one aggregate bar (the payload is GBs, per-file rows would be noise) ---- */
 .gd-bar {
   height: 0.375rem; border-radius: 0.1875rem; overflow: hidden;
   background: rgba(255, 255, 255, 0.06); margin-bottom: 0.875rem;
@@ -201,9 +161,6 @@ body {
   transition: width 0.25s ease;
 }
 
-/* ---- game download: choosing the destination ---- */
-/* One path on one line, with only its last segment editable. Framed like an input because it IS
-   one — the head just cannot be typed in. */
 #gd-dest { gap: 0.875rem; }
 .gd-path {
   display: flex; align-items: center;
@@ -213,53 +170,33 @@ body {
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 .gd-path:focus-within { border-color: rgba(201, 168, 106, 0.5); box-shadow: 0 0 0 3px rgba(201, 168, 106, 0.08); }
-/* The fixed head is what yields when the card is too narrow: whatever the width, the segment being
-   EDITED stays whole. So it ellipsizes from its START (direction: rtl, like .af-current) and keeps
-   its tail, which is the folder name the user just picked and would recognize.
-   The separator is a SIBLING, never part of this span: under `direction: rtl` a trailing neutral
-   character — and "\" is one — is placed at the other end, so "D:\Games\" would render "\D:\Games". */
 .gd-path-base {
   flex: 0 1 auto; min-width: 0; color: var(--text-mute);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   direction: rtl; text-align: left;
 }
 .gd-path-sep { flex: none; color: var(--text-mute); }
-/* Typed on the attribute, like .gv-search's — the generic input rule further down has the same
-   specificity as a bare `.gd-path input` and sits later, so it would silently win and draw a
-   second border inside this one. */
 .gd-path input[type="text"] {
   flex: 1 1 7rem; min-width: 3rem; height: 100%; padding: 0;
   border: none; background: transparent; box-shadow: none;
   font-family: "Mono", monospace; font-size: 0.75rem; color: var(--gold-soft);
 }
 .gd-path input[type="text"]:focus { outline: none; border: none; box-shadow: none; }
-/* a name that cannot be a folder: the field carries the same terracotta as the message under it,
-   so the characters at fault and the reason are visibly one statement */
 .gd-path.bad { border-color: rgba(212, 119, 103, 0.45); }
 .gd-path.bad input[type="text"] { color: var(--terra); }
 .gd-path.bad:focus-within { border-color: var(--terra); box-shadow: 0 0 0 3px rgba(212, 119, 103, 0.08); }
-/* Consequences, one statement per line (the strings carry the breaks). It shrinks and scrolls
-   before the card can overflow: a note that says three things in Russian must not push the buttons
-   off the bottom. */
 .gd-note {
   font-size: 0.71875rem; line-height: 1.45; color: var(--text-mute);
   white-space: pre-line; min-height: 0; overflow-y: auto;
 }
 .gd-note:empty { display: none; }
-/* The plate that means READ THIS, as against .msg's terracotta "this went wrong". Same grammar —
-   accent rule on the left, tinted ground — in the colour that means attention. */
 .notice {
   color: var(--text-dim);
   padding: 0.625rem 0.75rem; border-left: 2px solid var(--gold);
   background: rgba(201, 168, 106, 0.06); border-radius: 0 var(--r-sm) var(--r-sm) 0;
 }
-/* ...and the same plate in the error colour, for input that cannot be used at all. A name that
-   Windows would refuse is not an advisory. */
 .notice.err { color: var(--terra); border-left-color: var(--terra); background: rgba(212, 119, 103, 0.07); }
 
-/* ---- launcher self-update notes ---- */
-/* gold accent = action/attention, same grammar as the .msg plate's terracotta-for-error;
-   capped height so long release notes never squeeze the files list off the column */
 .lu-banner {
   margin-bottom: var(--band);
   padding: 0.625rem 0.75rem;
@@ -269,15 +206,9 @@ body {
 }
 .lu-head { display: flex; align-items: baseline; justify-content: space-between; }
 .lu-ver { font-family: "Mono", monospace; font-size: 0.71875rem; color: var(--gold-soft); }
-/* viewport-relative as well as absolute: at the window's minimum size a full-height banner left
-   the files list under one row tall, which is not what "never squeeze the list off the column"
-   was supposed to mean */
 .lu-notes { max-height: min(8.5rem, 20vh); overflow-y: auto; margin-top: 0.375rem; }
 .lu-notes h4:first-child { margin-top: 0; }
 
-/* ---- files ---- */
-/* the head carries the scroll area's gutter too, so its right-aligned count sits directly
-   over the rows' right-aligned state instead of hanging one gutter further out */
 .files-head {
   display: flex; align-items: baseline; justify-content: space-between;
   padding-bottom: 0.75rem; padding-right: var(--gutter); border-bottom: 1px solid var(--line);
@@ -297,17 +228,13 @@ body {
   border-bottom: 1px solid var(--line-soft);
 }
 .fpath {
-  flex: 1; min-width: 0; font-family: "Mono", monospace; font-size: 0.78125rem; color: #b7b1a6;
+  flex: 1; min-width: 0; font-family: "Mono", monospace; font-size: 0.78125rem; color: var(--text-item);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-/* a category row: its LABEL (Inter, like the customize view names it), a layers glyph when it is
-   an option, and a language-free member count */
 .fgroup {
   flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 0.5rem;
   white-space: nowrap; overflow: hidden;
 }
-/* the disclosure: rotation is the only thing that says open vs closed, so it gets the transition
-   and the row gets the affordance (cursor + a hairline lift on hover) */
 .files li.fcat { cursor: pointer; }
 .files li.fcat:hover .fgroup-name { color: var(--text); }
 .files li.fcat:hover .fchev { stroke: var(--gold-soft); }
@@ -318,8 +245,6 @@ body {
   transition: transform 0.18s var(--ease), stroke 0.15s;
 }
 .files li.fcat.open .fchev { transform: rotate(90deg); }
-/* a member row: indented under its category, and quieter than it — the category is the thing
-   being read, the paths are the detail behind it */
 .files li.fkid { padding-left: 1.375rem; height: 2.25rem; }
 .files li.fkid .fpath { font-size: 0.75rem; color: var(--text-dim); }
 .fgroup-ic {
@@ -328,9 +253,8 @@ body {
 }
 .fgroup-name {
   min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  font-size: 0.8125rem; color: #b7b1a6;
+  font-size: 0.8125rem; color: var(--text-item);
 }
-/* the selected variant beside its choice's name, set off by a muted mid-dot */
 .fvariant { flex: none; font-size: 0.8125rem; color: var(--text-dim); }
 .fvariant::before { content: "· "; color: var(--text-mute); }
 .fcount { flex: none; font-family: "Mono", monospace; font-size: 0.6875rem; color: var(--text-mute); }
@@ -339,16 +263,10 @@ body {
 .fstate.update  { color: var(--gold-soft); }
 .fstate.install { color: var(--gold-soft); }
 .fstate.remove  { color: var(--terra); }
-/* somebody else's bytes at one of our dests. Gold, not terracotta: apply repairs these, it does
-   not destroy them — the warning that it will lives in the status line, where it can say so in
-   words. `kept` gets its OWN colour: not gold, because nothing is pending on it, and not the
-   settled verdigris, because it is not what the release ships either. */
 .fstate.modified { color: var(--gold-soft); }
 .fstate.kept     { color: var(--kept); }
 .fstate.dl      { color: var(--gold-soft); font-family: "Mono", monospace; font-weight: 500; letter-spacing: 0; }
 
-/* Per-file download bar: a hairline riding the li's bottom edge, hidden until that file's first
-   op-progress tick reveals it. Downloads run in parallel — each li fills independently. */
 .fbar {
   position: absolute; left: 0; right: 0; bottom: -1px; height: 2px;
   overflow: hidden; opacity: 0; transition: opacity 0.2s ease;
@@ -361,12 +279,21 @@ body {
 }
 .files li.done .fbar-fill { background: var(--verd); box-shadow: 0 0 8px rgba(98, 208, 180, 0.5); }
 
-/* ================= files view (verify results) =================
-   The one screen in the app that has to stay readable at four thousand rows. Everything here is
-   sized off --gv-row, because virtual scrolling needs every row to be EXACTLY the same height —
-   JS positions rows by index × that number, so a row that grows by a pixel drifts the whole list.
-   Change the value here and renderGv picks it up (it measures, it does not assume). */
-:root { --gv-row: 2.125rem; }
+.tabs { display: flex; gap: 1.5rem; margin-top: var(--gap-head); padding-right: var(--gutter); border-bottom: 1px solid var(--line); }
+.tab {
+  position: relative; padding: 0 0 0.75rem; background: none; border: none; cursor: pointer;
+  font-family: "Inter", sans-serif; font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.1rem;
+  text-transform: uppercase; color: var(--text-mute);
+  transition: color 0.15s;
+}
+.tab:hover { color: var(--text-dim); }
+.tab.active { color: var(--gold-soft); }
+.tab::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px;
+  background: var(--gold); border-radius: 1px;
+  transform: scaleX(0); transition: transform 0.2s var(--ease);
+}
+.tab.active::after { transform: scaleX(1); }
 
 .gv-summary {
   padding-top: var(--gap-head); padding-bottom: 0.5rem;
@@ -374,19 +301,7 @@ body {
 }
 .gv-summary b { color: var(--verd); font-weight: 600; }
 
-/* One page per kind of difference — the app's tab grammar (see .tabs) over what used to be
-   filter chips. Written .tabs.gv-tabs because this block sits EARLIER in the file than .tabs
-   itself, and on equal specificity would lose every property the two share. The summary above
-   has already paid --gap-head, so the top gap here is its own; the pane below pays one back as
-   .gv-tools' padding-top, the way .panels does under the settings tabs.
-
-   Two departures from .tab, both forced by these labels being DATA rather than three fixed
-   words: each tab carries a COUNT and a DOT in its kind's colour, so the row still doubles as
-   the legend for the colours used down the list; and the row WRAPS, because five Russian labels
-   do not fit the window's minimum width. The label itself never wraps — a whole tab moves down
-   instead — and the price is that an active tab left on the first row underlines itself rather
-   than lighting up the container's rule. */
-.tabs.gv-tabs {
+.gv-tabs {
   margin-top: 0.75rem; gap: 0.875rem; row-gap: 0; flex-wrap: wrap;
 }
 .gv-tabs .tab {
@@ -399,13 +314,9 @@ body {
 .gv-tabs .tab[data-kind="modified"]   .tab-dot { color: var(--gold-soft); }
 .gv-tabs .tab[data-kind="unreadable"] .tab-dot { color: var(--terra); }
 .gv-tabs .tab[data-kind="kept"]       .tab-dot { color: var(--kept); }
-.gv-tabs .tab[data-kind="extra"]      .tab-dot { color: #8e7fb8; }
+.gv-tabs .tab[data-kind="extra"]      .tab-dot { color: var(--extra); }
 
 .gv-tools { display: flex; align-items: center; gap: 0.875rem; padding-top: 0.875rem; padding-bottom: 0.625rem; }
-/* The LABEL is the field; the icon and the input are flex siblings inside it. An absolutely
-   positioned icon over a padded input is the obvious way to build this and it only works while
-   the padding and the icon's offset agree — they stop agreeing the moment either is retuned, and
-   the failure is a magnifier sitting on top of the user's text. Here the gap is structural. */
 .gv-search {
   flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.5rem;
   height: 2.125rem; padding: 0 0.75rem;
@@ -418,9 +329,6 @@ body {
   fill: none; stroke: var(--text-mute); stroke-width: 1.6; stroke-linecap: round;
 }
 .gv-search:focus-within .gv-search-ic { stroke: var(--gold-soft); }
-/* Typed on the attribute, not just the element: the generic `input[type="text"]` field style
-   further down this file has the SAME specificity as a bare `.gv-search input` and sits later, so
-   it silently won — the field drew its own border inside this one and re-imposed its padding. */
 .gv-search input[type="text"] {
   flex: 1; min-width: 0; height: 100%; border: none; background: transparent; padding: 0;
   box-shadow: none;
@@ -429,10 +337,6 @@ body {
 .gv-search input[type="text"]:focus { outline: none; border: none; box-shadow: none; }
 .gv-search input[type="text"]::placeholder { color: var(--text-mute); font-family: "Inter", sans-serif; }
 
-/* the rule the checkbox column obeys, sitting on the hairline that opens the list — a legend for
-   the thing directly beneath it, not a paragraph somewhere else */
-/* Inset to match a ROW's content, not the column — this explains the checkbox directly beneath it,
-   so it has to start where that column starts (see .gv-row's padding). */
 .gv-legend {
   padding-bottom: 0.5rem; padding-left: var(--gutter); padding-right: var(--gutter);
   font-size: 0.71875rem; line-height: 1.45; color: var(--text-mute);
@@ -440,12 +344,6 @@ body {
 .gv-legend:empty { display: none; }
 .gv-legend b { color: var(--gold-soft); font-weight: 600; }
 
-/* The scroller. `.gv-list` is a spacer whose HEIGHT is the full row count — that is what gives the
-   scrollbar an honest size while only a screenful of rows exists in the DOM. */
-/* No padding of its own: the inset lives on the ROW instead (see below), so a row spans the exact
-   width of the hairline above it. While the gutter was here, a row stopped 14px short of that
-   hairline on the right and touched it on the left — invisible while a row was just text, glaring
-   the moment folder rows became bands, which is a lopsided band on every one of them. */
 .gv-area {
   flex: 1; min-height: 0; overflow-y: auto; position: relative;
   border-top: 1px solid var(--line);
@@ -460,21 +358,9 @@ body {
   position: absolute; left: 0; right: 0; height: var(--gv-row);
   display: flex; align-items: center; gap: 0.5rem;
   border-bottom: 1px solid var(--line-soft);
+  padding-left: calc(var(--gutter) + var(--d) * 0.9375rem); padding-right: var(--gutter);
 }
 .gv-row:hover { background-color: rgba(255, 255, 255, 0.022); }
-
-/* A FOLDER ROW IS A HEADER; A FILE ROW IS AN ITEM. They used to differ by one muted chevron and
-   nothing else — same mono face, same checkbox, near-identical greys — so a list that is half
-   structure and half content read as one undifferentiated column of paths. Three signals now say
-   which is which, and they are the app's own vocabulary rather than new furniture:
-     - GROUND: a folder sits on a faint band, a file on the page. The band is what makes a subtree
-       legible as a block at a glance, which is the whole reason the tree is the spine here.
-     - FACE: folders are Inter, files are Mono. That is this app's existing split — Inter is UI,
-       Mono is paths and data — and a folder name IS structure while a file name IS the datum
-       being ruled on.
-     - GLYPH: a folder, open or closed, against the file's own kind (see GV_ICON_FAMILY).
-   Specificity note: this must sit AFTER .gv-row:hover, which it ties with, and therefore has to
-   restate the hover itself — otherwise folder rows silently lose their hover feedback. */
 .gv-row.dir {
   background-color: rgba(255, 255, 255, 0.032);
   border-bottom-color: var(--line);
@@ -484,32 +370,19 @@ body {
   font-family: "Inter", sans-serif; font-weight: 600; font-size: 0.78125rem;
   letter-spacing: 0.00625rem;
 }
-/* the keyboard's row. `inset` rather than an outer ring: rows are absolutely positioned inside a
-   scroller, which clips an outline drawn outside the box */
 .gv-row:focus-visible {
   outline: 2px solid rgba(201, 168, 106, 0.55); outline-offset: -2px; border-radius: var(--r-sm);
 }
-/* Indent is the tree — one step per depth, applied as padding so the band still spans the row.
-   The `--gutter` term is the row's own INTERIOR inset, relocated here from .gv-area: it is what
-   keeps the chevron off the left edge and the tally off the right, on both sides equally, while
-   the band itself runs the full width. The right-hand edge it produces is the one #gv-total and
-   .gv-legend align to, so all three move together if this is retuned. */
-.gv-row { padding-left: calc(var(--gutter) + var(--d) * 0.9375rem); padding-right: var(--gutter); }
 
-/* the disclosure triangle: a rotating chevron, present only on directories */
 .gv-twist {
   flex: none; width: 0.875rem; height: 0.875rem; display: flex; align-items: center;
   justify-content: center; cursor: pointer;
 }
 .gv-twist svg { width: 0.5rem; height: 0.5rem; fill: none; stroke: var(--text-mute); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.15s var(--ease); }
 .gv-row.open > .gv-twist svg { transform: rotate(90deg); }
-/* a leaf has nothing to disclose — the slot stays (names align under their folder) but the
-   glyph goes, so the column reads as a hierarchy instead of a list of dead arrows */
 .gv-twist.leaf { cursor: default; }
 .gv-twist.leaf svg { display: none; }
 
-/* Restore checkbox. Tri-state on directories: the half-filled middle state is what lets a folder
-   row honestly represent "some of these". */
 .gv-box {
   flex: none; width: 0.875rem; height: 0.875rem; border-radius: 0.1875rem;
   border: 1px solid var(--mark-mute); cursor: pointer; position: relative;
@@ -526,35 +399,23 @@ body {
 .gv-box[data-s="part"]::after {
   content: ""; position: absolute; inset: 0.1875rem; background: var(--gold); border-radius: 1px;
 }
-/* an extra has nothing to restore — the slot stays, empty, so every name still starts on one axis */
 .gv-box.none { border: none; cursor: default; }
 
-/* The row glyph. Deliberately quiet and deliberately COLOURLESS: on this screen colour is state
-   (gold = attention, sage = yours, violet = unclaimed), and an icon tinted by anything else would
-   be entering that conversation with a fact — the extension — that says nothing about condition.
-   So it is shape only, and the folder's is a step brighter than the file's because the band it
-   sits on is the thing being scanned. */
 .gv-ic {
   flex: none; width: 0.9375rem; height: 0.9375rem; margin-right: -0.0625rem;
   fill: none; stroke: var(--mark-mute); stroke-width: 1.5;
   stroke-linecap: round; stroke-linejoin: round;
 }
 .gv-row.dir .gv-ic { stroke: var(--text-dim); }
-/* the one row whose glyph carries the state: it is about to be deleted, and the strike-through on
-   the name would otherwise be arguing with a neutral icon beside it */
 .gv-row.doomed .gv-ic { stroke: var(--terra); }
 
 .gv-name {
-  flex: 1; min-width: 0; font-family: "Mono", monospace; font-size: 0.75rem; color: #b7b1a6;
+  flex: 1; min-width: 0; font-family: "Mono", monospace; font-size: 0.75rem; color: var(--text-item);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .gv-row.dir .gv-name { color: var(--text); }
-/* a compressed chain (a/b/c collapsed into one row) greys everything but the last segment, so the
-   eye still lands on the folder this row IS */
 .gv-name .gv-lead { color: var(--text-mute); }
 
-/* whose file this is. Absent for base-game rows — the game is this screen's default subject and
-   badging every row would say nothing. */
 .gv-badge {
   flex: none; padding: 0 0.3125rem; height: 1rem; display: inline-flex; align-items: center;
   border-radius: 0.1875rem; border: 1px solid var(--line);
@@ -563,51 +424,33 @@ body {
 }
 .gv-badge.phx { color: var(--gold-soft); border-color: rgba(201, 168, 106, 0.3); }
 
-/* the verdict + its evidence, right-aligned so the states form a scannable column */
 .gv-meta { flex: none; display: flex; align-items: baseline; gap: 0.5rem; font-size: 0.6875rem; }
 .gv-state { font-weight: 600; letter-spacing: 0.0125rem; }
 .gv-state.missing    { color: var(--gold); }
 .gv-state.modified   { color: var(--gold-soft); }
 .gv-state.unreadable { color: var(--terra); }
-/* "there is a newer version of this file" — carried BESIDE the state, never instead of it, so a
-   row can say both things at once. Gold: it wants attention, unlike the settled verdigris. */
 .gv-upd {
   font-weight: 600; letter-spacing: 0.0125rem; color: var(--gold);
 }
 .gv-upd::before { content: "/ "; color: var(--text-mute); font-weight: 400; }
 .gv-state.kept       { color: var(--kept); }
-.gv-state.extra, .gv-state.extraDir { color: #8e7fb8; }
+.gv-state.extra, .gv-state.extraDir { color: var(--extra); }
 .gv-evidence { font-family: "Mono", monospace; color: var(--text-mute); }
-/* a directory's tally: how many rows it holds, how many are picked */
 .gv-count { font-family: "Mono", monospace; font-size: 0.6875rem; color: var(--text-mute); }
 .gv-count b { color: var(--gold-soft); font-weight: 400; }
 
-/* A checked EXTRA wears the danger colour, because checking it means something different: for a
-   file the game or Phoenix owns the box means "put it back", and for one nobody owns it means
-   "delete it". One control, one mental model, and the row says which act it is about to be part
-   of without the user having to read the footer. This replaced a second selection system (a
-   per-row X button) that was invisible enough that the bulk controls looked broken to anyone
-   whose results were all extras — they were skipping every row on screen. */
 .gv-box.del[data-s="on"] { background: var(--terra); border-color: var(--terra); }
 .gv-box.del[data-s="on"]::after { border-color: #22100c; }
 .gv-box.del:hover { border-color: var(--terra); }
 .gv-row.doomed .gv-name { color: var(--terra); text-decoration: line-through; opacity: 0.8; }
 .gv-row.doomed .gv-state { color: var(--terra); }
 
-/* The tally is its own line between the list and the buttons — see index.html. Right-aligned onto
-   the same edge as the list's own right-hand column, so the numbers line up with the states they
-   are totalling. */
 .gv-total {
   padding-top: 0.75rem; padding-right: var(--gutter); text-align: right;
   font-family: "Mono", monospace; font-size: 0.71875rem; color: var(--text-mute);
 }
-/* the tally already provides the separation, so the footer does not need the full band on top */
 #view-gv .actions { padding-top: 0.75rem; }
 
-/* ---- actions ---- */
-/* No rule above the footer. The file list already closes itself with its own last hairline,
-   so a second rule here read as a stray empty row; every other view ends in a bordered box,
-   a section rule, or plain air, and is better off with just the gap. */
 .actions {
   display: flex; align-items: center; gap: 0.75rem;
   padding-top: var(--band);
@@ -626,14 +469,9 @@ body {
 .btn:active { transform: translateY(1px); }
 .btn:disabled { opacity: 0.45; cursor: default; }
 
-/* ghost keeps the shared min-width so a solid + ghost pair reads as one unit */
 .btn.ghost { color: var(--gold-soft); background: transparent; border-color: var(--line); }
 .btn.ghost:not(:disabled):hover { background: rgba(201, 168, 106, 0.06); border-color: var(--gold); }
-/* inline ghosts sit in a row of inputs — they size to their label instead */
 .btn.inline { min-width: 0; height: var(--ctl-h); padding: 0 1.125rem; }
-/* Destructive: terracotta replaces gold wholesale, so an irreversible action never wears the
-   colour that means "recommended". Solid (a confirm dialog's OK) and ghost (a settings row) both.
-   The ghost pair must come second — .btn.ghost.danger outranks .btn.danger. */
 .btn.danger { color: #22100c; background: var(--terra); border-color: var(--terra); }
 .btn.danger:not(:disabled):hover { background: #e08c7c; border-color: #e08c7c; }
 .btn.ghost.danger { color: var(--terra); background: transparent; border-color: var(--line); }
@@ -649,10 +487,6 @@ body {
 .link:disabled { opacity: 0.5; pointer-events: none; }
 .link.hidden { display: none; }
 
-/* ---- chip: the What's-new pill ---- */
-/* The one control that ANNOUNCES rather than acts, so it gets the only lit surface outside the
-   primary: a gold-tinted pill with a spark that breathes at rest and sweeps a sheen on hover.
-   Deliberately not a .btn — it must not compete with the primary's solid gold mass. */
 .chip {
   position: relative; overflow: hidden;
   display: inline-flex; align-items: center; gap: 0.4375rem;
@@ -670,10 +504,6 @@ body {
 }
 .chip:active { transform: translateY(1px); }
 .chip:disabled { opacity: 0.45; pointer-events: none; }
-/* Sheen: parked off the left edge. It catches the light on its own every ~9s (the idle keyframes
-   spend 88% of the cycle parked, so it reads as an occasional glint, not a running animation) and
-   sweeps at once on hover — the same element, so the hover rule simply replaces the animation.
-   The MOTION lives here rather than on the icon: a document that pulses reads as broken. */
 .chip::after {
   content: ""; position: absolute; inset: 0; pointer-events: none;
   background: linear-gradient(100deg, transparent 30%, rgba(230, 207, 152, 0.22) 50%, transparent 70%);
@@ -686,7 +516,6 @@ body {
   0%, 88% { transform: translateX(-130%); }
   100%    { transform: translateX(130%); }
 }
-/* stroked, like the header icons — the chip is the lit surface, the glyph is line art on it */
 .chip-icon {
   width: 0.9375rem; height: 0.9375rem; flex: none;
   fill: none; stroke: var(--gold); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
@@ -694,12 +523,8 @@ body {
 }
 .chip:hover .chip-icon { stroke: var(--gold-soft); transform: translateY(-1px); }
 
-/* the install path is a caption under the actions, not a third row of controls — it gets its
-   own air so the footer reads as [rule of air] buttons [smaller air] path */
-/* the bottom line: game path left, both versions right — two quiet mono facts on one row.
-   The path yields (ellipsis) so the versions never wrap or clip. */
 .foot { display: flex; align-items: baseline; gap: 1.25rem; margin-top: 1.125rem; }
-.foot .path { flex: 1; min-width: 0; margin-top: 0; }
+.foot .path { flex: 1; min-width: 0; }
 .foot-ver {
   flex: none; font-family: "Mono", monospace; font-size: 0.6875rem;
   color: var(--text-mute); white-space: nowrap;
@@ -707,34 +532,8 @@ body {
 .path {
   font-family: "Mono", monospace; font-size: 0.6875rem; color: var(--text-mute);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 0.875rem;
-  margin-top: 1.125rem;
 }
 
-/* ---- settings ---- */
-/* Tabs own the head gap the single column used to; the panel area below scrolls, so switching
-   tabs never moves the tab row or the footer. The rule under them is the same hairline .files-head
-   draws — one grammar for "a section starts here" — and carries the same --gutter inset, so it
-   ends where the scrolling pane's content does and the column keeps one right edge. */
-.tabs { display: flex; gap: 1.5rem; margin-top: var(--gap-head); padding-right: var(--gutter); border-bottom: 1px solid var(--line); }
-.tab {
-  position: relative; padding: 0 0 0.75rem; background: none; border: none; cursor: pointer;
-  font-family: "Inter", sans-serif; font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.1rem;
-  text-transform: uppercase; color: var(--text-mute);
-  transition: color 0.15s;
-}
-.tab:hover { color: var(--text-dim); }
-.tab.active { color: var(--gold-soft); }
-/* the indicator sits ON the rule (bottom:-1px), so it reads as the rule lighting up */
-.tab::after {
-  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px;
-  background: var(--gold); border-radius: 1px;
-  transform: scaleX(0); transition: transform 0.2s var(--ease);
-}
-.tab.active::after { transform: scaleX(1); }
-
-/* the negative margin pays back the left/bottom padding: an ancestor with overflow:auto clips
-   descendant outlines at its padding box, which sliced the focus ring off every control sitting
-   flush with the column's left edge (and off the bottom-most row) */
 .panels {
   flex: 1; min-height: 0; overflow-y: auto;
   padding: 1.375rem var(--gutter) 3px 3px;
@@ -743,22 +542,17 @@ body {
 .fields { display: flex; flex-direction: column; gap: 1.375rem; }
 .field { display: flex; flex-direction: column; gap: 0.5rem; }
 .label { font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.1rem; text-transform: uppercase; color: var(--text-dim); }
-/* a label with a tag beside it — the tag keeps its own size, the row keeps the label's baseline */
 .label-row { display: flex; align-items: center; gap: 0.625rem; flex-wrap: wrap; }
 .hint { font-size: 0.71875rem; color: var(--text-mute); }
-/* provenance chip: mono, gold, pill — states a fact about the payload, never clickable */
 .tag {
   font-family: "Mono", monospace; font-size: 0.65625rem; line-height: 1.5; white-space: nowrap;
   color: var(--gold-soft); background: rgba(201, 168, 106, 0.09);
   border: 1px solid rgba(201, 168, 106, 0.28); border-radius: 999px; padding: 0.0625rem 0.5rem;
 }
-/* "this is the one you are on" — verdigris, because what it states is settled, not actionable.
-   In gold it would read as the release to go get, which is the opposite of what it means. */
 .tag.current {
   color: var(--verd); background: rgba(98, 208, 180, 0.08); border-color: rgba(98, 208, 180, 0.26);
 }
 #settings-msg { margin-top: 0.875rem; }
-/* inline code chips: mono on a quiet plate, like the notes' snippets */
 .label code, .hint code, .gd-note code {
   font-family: "Mono", monospace; font-size: 0.9em; color: var(--gold-soft);
   background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--r-sm);
@@ -781,7 +575,6 @@ input::placeholder { color: #4d4941; }
 .msg[hidden] { display: none; }
 #gd-err-msg { white-space: pre-line; overflow-wrap: anywhere; font-size: 0.78125rem; }
 
-/* ---- startup loader ---- */
 .loader {
   position: fixed; inset: 0; z-index: 100;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.25rem;
@@ -791,21 +584,17 @@ input::placeholder { color: #4d4941; }
 .loader-ring {
   width: 1.625rem; height: 1.625rem; border-radius: 50%;
   border: 2px solid rgba(201, 168, 106, 0.18); border-top-color: var(--gold-soft);
-  animation: spin 0.75s linear infinite;
+  animation: spin var(--spin-dur) linear infinite;
 }
 .loader-word { font-size: 0.75rem; font-weight: 600; letter-spacing: 0.3125rem; color: var(--text-dim); }
 
-/* ---- what's new ---- */
-/* a row, not a line: the version can carry a "current" pill saying this is the build in use */
 .whatsnew-version {
   display: flex; align-items: center; gap: 0.625rem;
   font-family: "Mono", monospace; font-size: 0.75rem; color: var(--gold-soft);
   padding-bottom: 0.25rem;
 }
-/* every version after the first gets a separator */
 .notes + .whatsnew-version { margin-top: var(--band); padding-top: 1.25rem; border-top: 1px solid var(--line); }
 .notes-loading { margin-top: 1.375rem; }
-/* the tab row above owns the head gap now (settings' .panels pays the same 1.375rem back) */
 .notes-area { flex: 1; min-height: 0; overflow-y: auto; padding-top: 1.375rem; padding-right: var(--gutter); }
 .notes { -webkit-user-select: text; user-select: text; cursor: text; }
 .notes h4 {
@@ -813,8 +602,6 @@ input::placeholder { color: #4d4941; }
   color: var(--text-dim); margin: 1.125rem 0 0.5625rem;
 }
 .notes h4:first-child { margin-top: 0.125rem; }
-/* recognized changelog sections (Added / Changed / Fixed): icon + per-section accent, and a
-   fading hairline that carries the heading across the column — sections read at a glance */
 .notes h4.sec { display: flex; align-items: center; gap: 0.4375rem; }
 .notes h4.sec::after {
   content: ""; flex: 1; height: 1px; margin-left: 0.25rem;
@@ -828,15 +615,14 @@ input::placeholder { color: #4d4941; }
 .notes h4.sec-added   { color: var(--verd); }
 .notes h4.sec-changed { color: var(--gold-soft); }
 .notes h4.sec-fixed   { color: var(--terra); }
-/* the section's own list takes its accent on the bullet dots */
 .notes h4.sec-added + ul li::before   { background: var(--verd); }
 .notes h4.sec-changed + ul li::before { background: var(--gold-soft); }
 .notes h4.sec-fixed + ul li::before   { background: var(--terra); }
-.notes p { font-size: 0.8125rem; line-height: 1.5; color: #c2bcb1; margin: 0.5rem 0; }
+.notes p { font-size: 0.8125rem; line-height: 1.5; color: var(--text-body); margin: 0.5rem 0; }
 .notes ul { list-style: none; margin: 0.375rem 0; }
 .notes li {
   position: relative; padding-left: 1rem; margin: 0.4375rem 0;
-  font-size: 0.8125rem; line-height: 1.5; color: #c2bcb1;
+  font-size: 0.8125rem; line-height: 1.5; color: var(--text-body);
 }
 .notes li::before {
   content: ""; position: absolute; left: 0.125rem; top: 0.5rem;
@@ -847,7 +633,7 @@ input::placeholder { color: #4d4941; }
 .notes code { font-family: "Mono", monospace; font-size: 0.75rem; color: var(--gold-soft); }
 .notes ol {
   margin: 0.375rem 0; padding-left: 1.375rem;
-  font-size: 0.8125rem; line-height: 1.5; color: #c2bcb1;
+  font-size: 0.8125rem; line-height: 1.5; color: var(--text-body);
 }
 .notes ol li { margin: 0.4375rem 0; padding-left: 0.25rem; }
 .notes ol li::marker { color: var(--gold); font-family: "Mono", monospace; font-size: 0.75rem; }
@@ -857,12 +643,10 @@ input::placeholder { color: #4d4941; }
   margin: 0.625rem 0; padding: 0.75rem 0.875rem; overflow-x: auto;
   background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--r);
 }
-.notes pre code { font-size: 0.75rem; color: #c2bcb1; line-height: 1.55; }
+.notes pre code { font-size: 0.75rem; color: var(--text-body); line-height: 1.55; }
 
-/* ---- segmented control ---- */
 .seg { display: inline-flex; gap: 0; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; width: max-content; }
 .seg-btn {
-  /* matches .btn height (minus the .seg frame's own border) and font */
   height: calc(var(--ctl-h) - 2px); padding: 0 1.375rem; background: transparent; border: none; cursor: pointer;
   font-family: "Inter", sans-serif; font-size: 0.84375rem; font-weight: 600; color: var(--text-dim);
   transition: background 0.15s, color 0.15s;
@@ -871,14 +655,10 @@ input::placeholder { color: #4d4941; }
 .seg-btn:hover { color: var(--text); }
 .seg-btn.active { background: rgba(201, 168, 106, 0.1); color: var(--gold-soft); }
 
-/* ---- settings extras ---- */
 .field-row { display: flex; gap: 2rem; align-items: flex-start; }
 .launch-base { display: flex; align-items: baseline; gap: 0.75rem; flex-wrap: wrap; }
 .launch-base code { font-family: "Mono", monospace; font-size: 0.75rem; color: var(--text-dim); }
 
-/* optional launch flags: one plate per flag, same frame as an input so it reads as a control and
-   not as text — name + the options it adds on the left, its switch on the right. The plate IS
-   the switch (click anywhere), so the switch itself is decorative. */
 .flag-list { display: flex; flex-direction: column; gap: 0.5rem; }
 .flag-row {
   display: flex; align-items: center; justify-content: space-between; gap: 1rem;
@@ -897,17 +677,8 @@ input::placeholder { color: #4d4941; }
   font-family: "Mono", monospace; font-size: 0.6875rem; color: var(--text-mute);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-/* off-state track: the plate is already --bg-2, so drop to the ground for contrast. Scoped with
-   :not(.on) so it can't fight .switch.on regardless of rule order. */
 .flag-row .switch:not(.on) { background: var(--bg); }
 
-/* ---- download sources ---- */
-/* Main's one-liner: the whole block collapsed to a name, a number, and a way in. It sits under the
-   files area — the flex child that gives — so it is `flex: none` and costs one row, where the list
-   it opens used to cost up to three plus a note.
-   NO RULE OF ITS OWN, deliberately: a full files list already ends in a row's hairline, and a
-   second one a pixel below it draws as a doubled line with a step where the list's gutter ends.
-   The foot line below sets the same precedent — at this end of the column, space separates. */
 .src-line {
   display: flex; align-items: center; gap: 0.5rem; flex: none;
   width: 100%; height: 2rem; margin-top: 0.375rem; padding: 0 var(--gutter) 0 0;
@@ -915,12 +686,10 @@ input::placeholder { color: #4d4941; }
   font-family: "Inter", sans-serif; text-align: left; cursor: pointer;
 }
 .src-line-label { font-size: 0.75rem; color: var(--text-mute); flex: none; }
-/* the name is DATA — mono, like every other datum in this UI — and caps because that is how a
-   published mirror name (`phx-ca-1`) reads as an identifier rather than as a word */
 .src-line-name {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-family: "Mono", monospace; font-size: 0.71875rem; letter-spacing: 0.05rem;
-  text-transform: uppercase; color: #b7b1a6;
+  text-transform: uppercase; color: var(--text-item);
   transition: color 0.15s;
 }
 .src-line-name::before { content: "· "; color: var(--text-mute); letter-spacing: 0; }
@@ -928,18 +697,12 @@ input::placeholder { color: #4d4941; }
   margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   font-family: "Mono", monospace; font-size: 0.6875rem; color: var(--text-mute);
 }
-/* colour only when there is something to say: gold while a pass is running, terracotta when the
-   source in use cannot serve one */
 .src-line-meta.warn { color: var(--gold-soft); }
 .src-line-meta.bad  { color: var(--terra); }
 .src-line:hover .src-line-name { color: var(--text); }
 .src-line:hover .fchev { stroke: var(--gold-soft); }
 .src-line:focus-visible { outline: 2px solid rgba(201, 168, 106, 0.5); outline-offset: -2px; border-radius: var(--r-sm); }
 
-/* the page behind it: the same plate as a launch flag, and plain DIVs — nothing here is actionable.
-   It reports the ranking the download path is walking; there is no switch, no pin and no button, so
-   there is nothing to focus and nothing to hover. It is the view's own scroller, so the list gives
-   rather than the window. */
 .src-list {
   display: flex; flex-direction: column; gap: 0.5rem;
   flex: 1; min-height: 0; overflow-y: auto;
@@ -951,28 +714,22 @@ input::placeholder { color: #4d4941; }
   min-height: var(--ctl-h); padding: 0.5rem 0.875rem;
   background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--r);
 }
-/* the source in use: verdigris, matching its own `in use` chip — settled, not actionable */
 .src-row.current {
   border-color: rgba(98, 208, 180, 0.45); background: rgba(98, 208, 180, 0.05);
 }
 .src-text { display: flex; flex-direction: column; gap: 0.1875rem; min-width: 0; flex: 1; }
-/* one treatment for a source's name wherever it is shown — see `.src-line-name` */
 .src-name {
   font-family: "Mono", monospace; font-size: 0.78125rem; letter-spacing: 0.05rem;
   text-transform: uppercase; color: var(--text-dim);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .src-row.current .src-name { color: var(--text); }
-/* the row's measurement in full — speed, latency, release, resume, age — where main's line carries
-   only the number the ranking sorted on */
 .src-meta {
   font-family: "Mono", monospace; font-size: 0.6875rem; color: var(--text-mute);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .src-meta.good { color: var(--verd); }
 .src-meta.bad { color: var(--terra); }
-/* the note under the list carries the ordinary hint, or the reason the list could not be refreshed
-   — which is a failure, and reads as one */
 #view-sources .hint.bad { color: var(--terra); }
 
 .advanced { border-top: 1px solid var(--line); padding-top: 0.875rem; }
@@ -987,23 +744,18 @@ input::placeholder { color: #4d4941; }
 .advanced[open] .chev { transform: rotate(45deg); }
 .advanced-body { display: flex; flex-direction: column; gap: 1.375rem; padding-top: 1.125rem; }
 
-/* ---- setup ---- */
 .setup-hero { padding-top: var(--gap-head); }
 .setup-title { font-size: 1.8125rem; font-weight: 600; letter-spacing: -0.025rem; }
 .setup-text { margin-top: 0.75rem; font-size: 0.84375rem; line-height: 1.5; color: var(--text-dim); max-width: 30rem; }
 .setup-spacer { flex: 1; min-height: var(--band); }
 #setup-msg { margin-top: 1.25rem; }
-/* caption for the third button, directly above the row it explains */
 .setup-note { display: flex; align-items: center; gap: 0.625rem; flex-wrap: wrap; }
 
-/* ---- modal (autofind) ---- */
 .modal {
   position: fixed; inset: 0; z-index: 50; display: grid; place-items: center;
   background: rgba(5, 4, 7, 0.6); backdrop-filter: blur(3px);
 }
 .modal.hidden { display: none; }
-/* --modal-w is per-modal: a card is only as wide as its content needs (the confirm dialog is two
-   lines of prose; the autofind results are paths). Override it on the modal, not here. */
 .modal-card {
   width: min(var(--modal-w, 30rem), calc(100vw - 4rem)); max-height: min(28rem, calc(100vh - 4rem));
   display: flex; flex-direction: column;
@@ -1011,31 +763,12 @@ input::placeholder { color: #4d4941; }
   padding: 1.5rem 1.625rem 1.375rem; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
 }
 #cf-modal { --modal-w: 26.5rem; }
-/* every STAGE div is a flex column that can shrink around its own scroll area — the head is not a
-   stage, and must keep its own row layout (this selector outranks .modal-head's) */
 .modal-card > div:not(.hidden):not(.modal-head) { display: flex; flex-direction: column; min-height: 0; }
-/* same micro-caps role as .eyebrow / .label, in the accent */
 .modal-title { font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.1rem; text-transform: uppercase; color: var(--gold-soft); margin-bottom: 0.875rem; }
 .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.875rem; }
 .modal-head .modal-title { margin-bottom: 0; }
-/* balance keeps a two-line question from ending in one orphaned word — the shape of the card's
-   right edge is what made these read as half-empty */
-/* `pretty`, NOT `balance`. Both avoid an orphaned last word, which was the point — but balance
-   equalises the length of EVERY line, so anything past two lines gets squeezed into a narrow
-   column while the card (and the buttons, which span it edge to edge) stay full width. The card
-   then looks broken: a paragraph hugging the left with a band of dead space beside it. `pretty`
-   keeps the full measure and only fixes the rag at the end. */
-/* A newline in a dialog string is a LINE BREAK, everywhere — not an opt-in per element. These
-   cards are narrow and their copy is two or three independent statements ("N files download
-   again" / "the ones you left are kept"); run together they wrapped mid-sentence into each other,
-   so the second statement began at the end of a line and was immediately cut. One statement per
-   line is what makes a card this size readable, and it is the string author who knows where the
-   seams are. (Was a `.pre` variant only #gd-summary asked for.) */
 .modal-text { font-size: 0.84375rem; line-height: 1.55; color: var(--text); text-wrap: pretty; white-space: pre-line; }
 .modal-note { font-size: 0.78125rem; line-height: 1.5; color: var(--text-dim); margin-bottom: 0.625rem; text-wrap: pretty; }
-/* Equal columns, edge to edge: the buttons ARE the card's bottom rule, so no dead space can open
-   on the right, and a pair always reads as one balanced unit whatever the labels say. One-button
-   stages (Stop / Close) get a full-width target for free. */
 .modal-actions {
   display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
   gap: 0.75rem; margin-top: var(--band);
@@ -1045,7 +778,7 @@ input::placeholder { color: #4d4941; }
 .spinner {
   width: 1rem; height: 1rem; flex: none; border-radius: 50%;
   border: 2px solid rgba(201, 168, 106, 0.2); border-top-color: var(--gold-soft);
-  animation: spin 0.75s linear infinite;
+  animation: spin var(--spin-dur) linear infinite;
 }
 .af-progress { display: flex; align-items: flex-start; gap: 0.75rem; min-height: 3rem; }
 .af-lines { min-width: 0; }
@@ -1065,17 +798,13 @@ input::placeholder { color: #4d4941; }
 }
 .cand-info { flex: 1; min-width: 0; }
 .cand-path {
-  font-family: "Mono", monospace; font-size: 0.71875rem; color: #b7b1a6;
+  font-family: "Mono", monospace; font-size: 0.71875rem; color: var(--text-item);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .cand-build { font-size: 0.6875rem; font-weight: 600; color: var(--text-mute); margin-top: 0.1875rem; }
 .cand-build.bad { color: var(--terra); }
-/* scan-failure notice in the results stage (a failed scan must not read as "Nothing found") */
 #af-msg { margin-top: 0.875rem; }
 
-/* ---- customization ---- */
-/* the hint occupies the same head gap the other views use, so the first group starts on the
-   shared content line */
 .opt-hint { padding: var(--gap-head) var(--gutter) 0.625rem 0; }
 .opts-area { flex: 1; min-height: 0; overflow-y: auto; padding-right: var(--gutter); }
 .opt-group { padding: 1rem 0 1.125rem; border-bottom: 1px solid var(--line-soft); }
@@ -1115,9 +844,6 @@ input::placeholder { color: #4d4941; }
 .switch.on { background: rgba(201, 168, 106, 0.18); border-color: var(--gold); }
 .switch.on::after { left: calc(100% - 1rem); background: var(--gold); }
 
-/* ---- autoexec editor ---- */
-/* the wrap owns the frame; textarea (transparent text, visible caret) sits exactly over the
-   highlighted pre — identical font/padding/whitespace so the glyphs line up 1:1 */
 .editor-wrap {
   position: relative; flex: 1; min-height: 0; margin-top: var(--gap-head);
   background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--r);
@@ -1136,37 +862,23 @@ input::placeholder { color: #4d4941; }
 }
 .editor:focus { outline: none; }
 .editor::selection { background: rgba(201, 168, 106, 0.22); }
-.editor-hl { pointer-events: none; color: #c2bcb1; scrollbar-width: none; }
+.editor-hl { pointer-events: none; color: var(--text-body); scrollbar-width: none; }
 .editor-hl::-webkit-scrollbar { display: none; }
 .hl-cmd { color: var(--gold-soft); }
 .hl-str { color: var(--verd); }
 .hl-com { color: var(--text-mute); font-style: italic; }
-/* a line launch will strip (it sets a pinned convar): struck through in terracotta OVER the
-   syntax colours, which stay — the decoration propagates through the inner spans */
 .hl-pin { text-decoration: line-through; text-decoration-color: var(--terra); background: rgba(212, 119, 103, 0.1); }
 #ae-msg { margin-top: 0.875rem; }
-#ae-pin-note { margin-top: 0.875rem; white-space: pre-line; } /* its two statements, one per line */
+#ae-pin-note { margin-top: 0.875rem; white-space: pre-line; }
 .dirty { display: inline-flex; align-items: center; gap: 0.4375rem; font-size: 0.6875rem; font-weight: 600; color: var(--gold-soft); }
 .dirty.hidden { display: none; }
 .dirty-dot { width: 0.3125rem; height: 0.3125rem; border-radius: 50%; background: var(--gold-soft); }
 
-/* ---- accessibility ---- */
 :focus-visible { outline: 2px solid var(--gold-soft); outline-offset: 2px; border-radius: 4px; }
 input:focus-visible { outline: none; }
-/* the blanket rule above squares the focus ring off — keep the pill a pill */
 .chip:focus-visible { border-radius: 999px; }
-/* ...and a destructive button must not wear the gold that means "recommended", least of all as
-   the ring around the one control that erases something. confirmDialog focuses it on open, so
-   this is the keyboard path's default appearance, not an edge case. */
 .btn.danger:focus-visible { outline-color: var(--terra); }
 
-/* prefers-reduced-motion is deliberately NOT honoured (decision 2026-08-08): the OS setting is
-   ignored. Motion is governed solely by the in-app Animations switch below — `html.anim-off`,
-   set from settings (default on).
-   Blanket rather than a list: the old reduced-motion list named four things and missed a dozen
-   (switch knobs, radio dots, bar fills, every :active nudge). Everything is neutralized, then the
-   spinners are put back — they are the only signal that a long operation is alive, and freezing
-   them would read as a hang. */
 html.anim-off *, html.anim-off *::before, html.anim-off *::after {
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
@@ -1175,12 +887,10 @@ html.anim-off *, html.anim-off *::before, html.anim-off *::after {
 html.anim-off #view-main.revealed .rise { animation: none; opacity: 1; transform: none; }
 html.anim-off .loader-ring, html.anim-off .spinner,
 html.anim-off .status[data-kind="busy"] .status-dot::after {
-  animation-duration: 0.75s !important;
+  animation-duration: var(--spin-dur) !important;
   animation-iteration-count: infinite !important;
 }
 
-/* the files view's in-flight line: sits exactly where the tally was, so the footer never
-   reflows between "here is what you picked" and "carrying it out" */
 .gv-work {
   display: flex; align-items: center; gap: 0.5625rem;
   min-height: 1.125rem; margin-top: 0.75rem;

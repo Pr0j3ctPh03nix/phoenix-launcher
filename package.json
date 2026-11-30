@@ -5,9 +5,13 @@
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",
-    "build": "tauri build"
+    "build": "tauri build",
+    "build:frontend": "bun run frontend/build.ts",
+    "typecheck": "tsc --noEmit",
+    "check:frontend": "bun dev/check_i18n.js"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2"
+    "@tauri-apps/cli": "^2",
+    "typescript": "^5.8.3"
   }
 }

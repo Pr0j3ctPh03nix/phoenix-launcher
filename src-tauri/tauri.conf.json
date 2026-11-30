@@ -4,7 +4,9 @@
   "version": "1.7.1",
   "identifier": "com.projectphoenix.launcher",
   "build": {
-    "frontendDist": "../frontend"
+    "beforeDevCommand": "bun run build:frontend",
+    "beforeBuildCommand": "bun run build:frontend",
+    "frontendDist": "../dist"
   },
   "app": {
     "withGlobalTauri": true,
