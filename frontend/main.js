@@ -1993,8 +1993,6 @@ async function gdRun() {
   gdClose();
   if (gd.mode === "move") {
     gdAdoptDir(gd.origin, result.dir);
-    showView("main");
-    $("view-main").classList.add("revealed");
     doCheck();
     if (result.leftover) gdNotice(t("mv.title"), t("mv.leftover", { dir: result.dir, old: result.leftover }));
     return;
@@ -2047,9 +2045,11 @@ function gdAdoptDir(origin, dir) {
   // the stale input value
   $("in-game").value = dir;
   if (state.settingsLoaded) state.settingsLoaded.game = dir;
-  // the snapshot is a STRING (settingsSnapshot serializes) — re-take it, don't try to poke a
-  // field into it, or the folder we just wrote would read as an unsaved edit
-  if (state.settingsSnap !== null) state.settingsSnap = settingsSnapshot();
+  if (state.settingsSnap !== null) {
+    const snap = JSON.parse(state.settingsSnap);
+    snap.game = dir;
+    state.settingsSnap = JSON.stringify(snap);
+  }
 }
 
 // ---- verify game files ----
@@ -3836,10 +3836,7 @@ $("btn-fresh").addEventListener("click", async () => {
   if (currentView() === "settings" && !(await maybeCloseSettings())) return;
   startGameDownload("settings");
 });
-$("btn-move").addEventListener("click", async () => {
-  if (currentView() === "settings" && !(await maybeCloseSettings())) return;
-  startGameMove("settings");
-});
+$("btn-move").addEventListener("click", () => startGameMove("settings"));
 // Verify reports through the status line, which lives on MAIN — so leave settings first (through
 // the same unsaved-changes guard as Back) rather than running a minute-long scan the user can't
 // see. A cancelled guard means the user chose to keep editing: don't start the scan either.
