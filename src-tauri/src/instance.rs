@@ -2,8 +2,8 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, BOOL, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, FALSE, HANDLE, HWND,
-    LPARAM, TRUE,
+    CloseHandle, BOOL, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, FALSE, HANDLE, HWND, LPARAM,
+    TRUE,
 };
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -55,10 +55,11 @@ fn key(id: &str) -> Vec<u16> {
 
 fn claim(key: &[u16]) -> bool {
     let h = unsafe { CreateMutexW(std::ptr::null(), TRUE, key.as_ptr()) };
+    let err = std::io::Error::last_os_error().raw_os_error();
     if h.is_null() {
-        return unsafe { GetLastError() } != ERROR_ACCESS_DENIED;
+        return err != Some(ERROR_ACCESS_DENIED as i32);
     }
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+    if err == Some(ERROR_ALREADY_EXISTS as i32) {
         unsafe { CloseHandle(h) };
         return false;
     }
