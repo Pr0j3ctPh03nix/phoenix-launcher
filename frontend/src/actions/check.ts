@@ -79,8 +79,13 @@ export async function doReplan(opts?: { silentError?: boolean }): Promise<void> 
   }
 }
 
-export async function doApply(restore?: Array<string>): Promise<void> {
-  if (!restore && state.lastCheck && state.lastCheck.userChanged > 0) {
+export interface ApplyOptions {
+  restore?: Array<string>;
+  overwrite?: Array<string>;
+}
+
+export async function doApply(opts?: ApplyOptions): Promise<void> {
+  if (!opts && state.lastCheck && state.lastCheck.userChanged > 0) {
     openUpdateMenu(state.lastCheck);
     return;
   }
@@ -89,10 +94,13 @@ export async function doApply(restore?: Array<string>): Promise<void> {
   const epoch = nextCheckEpoch();
   setStatus(t("status.working"), "busy", t("detail.installing"));
 
-  state.applyWrites = new Set(restore || []);
+  const extraWrites = opts?.restore ?? opts?.overwrite ?? [];
+  state.applyWrites = new Set(extraWrites);
   const willWrite = (f: FileView): boolean =>
     f.status !== "remove" &&
-    (f.status === "update" || f.status === "install" || state.applyWrites.has(f.dest));
+    (opts?.restore
+      ? state.applyWrites.has(f.dest)
+      : f.status === "update" || f.status === "install" || state.applyWrites.has(f.dest));
   const dlTotal = state.lastCheck ? state.lastCheck.files.filter(willWrite).length : 0;
   if (state.applyWrites.size && state.filesShown) renderFiles(state.filesShown);
 
@@ -189,11 +197,13 @@ export async function doApply(restore?: Array<string>): Promise<void> {
       state.lastCheck && !state.lastCheck.local && state.lastCheck.tag
         ? state.lastCheck.tag
         : null;
-    await invokeCommand("apply", { tag, restore: restore ?? null });
+    await invokeCommand("apply", {
+      tag,
+      restore: opts?.restore ?? null,
+      overwrite: opts?.overwrite ?? null,
+    });
     cancelApplyRaf();
-    if (restore) {
-      for (const p of restore) state.missingGameFiles.delete(p);
-    }
+    for (const p of extraWrites) state.missingGameFiles.delete(p);
     const v = await invokeCommand("replan");
     if (epoch === state.checkEpoch) applyCheck(v);
   } catch (e) {

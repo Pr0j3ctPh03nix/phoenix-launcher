@@ -1,4 +1,5 @@
 import type { GameVerifyView, GvPageKind, OpProgressView, UnlistenFn, ViewName } from "../types";
+import { doReplan } from "../actions/check";
 import { $, currentView, fmtBytes, rtlPath, runUnlisten, setStage } from "../dom";
 import { t } from "../i18n/index";
 import { acquireBusy, releaseBusy, state } from "../state";
@@ -55,6 +56,9 @@ export async function doYourFiles(origin?: ViewName): Promise<void> {
   } else {
     $("vf-result").textContent = done || "";
     vfStage("vf-done");
+  }
+  if (state.lastCheck && !state.lastCheck.local && state.lastCheck.files.some((f) => f.yours)) {
+    void doReplan({ silentError: true });
   }
 }
 

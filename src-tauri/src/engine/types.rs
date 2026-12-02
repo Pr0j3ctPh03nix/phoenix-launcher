@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use crate::manifest::{OptionEntry, TreeNode};
@@ -65,6 +65,7 @@ pub struct CheckResult {
     pub tree: Vec<TreeNode>,
     pub selections: BTreeMap<String, serde_json::Value>,
     pub keep: crate::keep::KeepList,
+    pub disowned: HashSet<String>,
 }
 
 impl CheckResult {

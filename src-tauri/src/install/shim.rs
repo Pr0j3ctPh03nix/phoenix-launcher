@@ -74,14 +74,33 @@ struct StateUpdate<'a> {
     newly_restored: &'a [String],
 }
 
+#[derive(Debug, Clone)]
+pub enum InstallScope {
+    Full { overwrite_kept: HashSet<String> },
+    Only(HashSet<String>),
+}
+
+impl InstallScope {
+    pub fn full() -> Self {
+        Self::Full { overwrite_kept: HashSet::new() }
+    }
+
+    fn is_partial(&self) -> bool {
+        matches!(self, Self::Only(_))
+    }
+}
+
 fn select_shim_work<'a>(
     resolved: &'a [FileEntry],
     statuses: &[engine::FileStatus],
-    only: Option<&HashSet<String>>,
+    scope: &InstallScope,
 ) -> (Vec<&'a FileEntry>, Vec<String>) {
-    let acts_on = |s: &engine::FileStatus| match only {
-        Some(sel) => sel.contains(&s.dest) && s.action != engine::Action::UpToDate,
-        None => s.action.is_unattended(),
+    let acts_on = |s: &engine::FileStatus| match scope {
+        InstallScope::Only(sel) => sel.contains(&s.dest) && s.action != engine::Action::UpToDate,
+        InstallScope::Full { overwrite_kept } => {
+            s.action.is_unattended()
+                || (s.action == engine::Action::Kept && overwrite_kept.contains(&s.dest))
+        }
     };
     let write_dests: HashSet<&str> = statuses
         .iter()
@@ -142,12 +161,42 @@ fn build_ctx(
     }
 }
 
+fn unpin_after_install(
+    game_dir: &Path,
+    scope: &InstallScope,
+    resolved: &[FileEntry],
+    prev: Option<&InstalledState>,
+    written: &[String],
+    removed: &[String],
+) {
+    let mut to_unpin: HashSet<String> = written.iter().chain(removed.iter()).cloned().collect();
+    match scope {
+        InstallScope::Only(sel) => {
+            to_unpin.extend(sel.iter().cloned());
+        }
+        InstallScope::Full { overwrite_kept } => {
+            to_unpin.extend(overwrite_kept.iter().cloned());
+            if let Some(prev) = prev {
+                let managed: HashSet<&str> = resolved.iter().map(|f| f.dest.as_str()).collect();
+                for f in &prev.files {
+                    if !managed.contains(f.dest.as_str()) {
+                        to_unpin.insert(f.dest.clone());
+                    }
+                }
+            }
+        }
+    }
+    if !to_unpin.is_empty() {
+        let _ = crate::keep::unpin_all(game_dir, &to_unpin);
+    }
+}
+
 pub fn install(
     settings: &Settings,
     wire: &Wire,
     progress: engine::Progress,
     cancel: Option<&AtomicBool>,
-    only: Option<&HashSet<String>>,
+    scope: &InstallScope,
 ) -> Result<InstallReport> {
     let game_dir = settings.resolve_game_dir()?;
     let manifest = wire.manifest()?;
@@ -157,8 +206,9 @@ pub fn install(
     let resolved = engine::resolve(&manifest, &settings.selections);
     let statuses = engine::plan(&game_dir, &resolved, prev.as_ref(), &manifest.remove);
     let up_to_date = statuses.iter().filter(|s| s.action == engine::Action::UpToDate).count();
-    let (to_write, removals) = select_shim_work(&resolved, &statuses, only);
+    let (to_write, removals) = select_shim_work(&resolved, &statuses, scope);
     let ctx = build_ctx(&game_dir, prev.as_ref(), &statuses);
+    let partial = scope.is_partial();
 
     let cache = game_dir.join(CACHE_DIR);
     let staging = game_dir.join(STAGING_DIR);
@@ -176,20 +226,21 @@ pub fn install(
                     resolved: &resolved,
                     statuses: &statuses,
                     prev: prev.as_ref(),
-                    partial: only.is_some(),
+                    partial,
                     written: &[],
                     removed: &[],
                     newly_restored: &[],
                 },
             )
             .map_err(|e| e.context("could not record the install state"))?;
-            if only.is_none() && (prev.is_some() || !resolved.is_empty()) {
+            unpin_after_install(&game_dir, scope, &resolved, prev.as_ref(), &[], &[]);
+            if !partial && (prev.is_some() || !resolved.is_empty()) {
                 let marker = game_dir.join(PLACED_MARKER);
                 if !marker.exists() {
                     let _ = std::fs::write(&marker, b"");
                 }
             }
-            if only.is_none() {
+            if !partial {
                 engine::ratchet_installed(settings, crate::trust::Payload::Mod, &manifest);
             }
             return Ok(InstallReport {
@@ -223,16 +274,17 @@ pub fn install(
         resolved: &resolved,
         statuses: &statuses,
         prev: prev.as_ref(),
-        partial: only.is_some(),
+        partial,
         manifest: &manifest,
     };
     let mut committed: Vec<Committed> = Vec::new();
 
     match commit(&ctx, &job, &mut committed) {
         Ok((written, removed)) => {
+            unpin_after_install(&game_dir, scope, &resolved, prev.as_ref(), &written, &removed);
             let _ = std::fs::remove_dir_all(&staging);
             let _ = std::fs::remove_dir_all(game_dir.join(BACKUP_DIR));
-            if only.is_none() {
+            if !partial {
                 engine::ratchet_installed(settings, crate::trust::Payload::Mod, &manifest);
             }
             Ok(InstallReport {
@@ -620,7 +672,7 @@ mod tests {
             vec![a.clone(), b.clone()],
             crate::trust::Payload::Mod,
         );
-        let r = install(&settings(&dir), &wire, None, None, None)
+        let r = install(&settings(&dir), &wire, None, None, &InstallScope::full())
             .expect("the second source serves a manifest this launcher can believe");
 
         assert_eq!(r.version, "1.0.0", "the version installed is the one that verified");
@@ -654,7 +706,7 @@ mod tests {
         let dir = tempdir("fresh");
         let (m, assets) = basic_release();
         let dl = arc(Fake::new("v1.0.0", &m, assets));
-        let r = install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+        let r = install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
 
         assert_eq!(r.written.len(), 2);
         assert_eq!(std::fs::read(dir.join("game/bin/win64/winmm.dll")).unwrap(), b"dll");
@@ -672,7 +724,7 @@ mod tests {
         let dir = tempdir("legacy-winmm");
         let (m, assets) = basic_release();
         let dl = arc(Fake::new("v1.0.0", &m, assets));
-        install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
 
         std::fs::write(dir.join(WINMM_ORIG), b"SYSTEM WINMM").unwrap();
         let mut st = InstalledState::load(&dir).unwrap();
@@ -681,7 +733,7 @@ mod tests {
 
         let m2 = m.replace("\"version\": \"1.0.0\"", "\"version\": \"1.0.1\"");
         let dl2 = arc(Fake::new("v1.0.1", &m2, vec![("winmm.dll", b"dll"), ("a.vpk", b"vpk")]));
-        install(&settings(&dir), &mod_wire(dl2.clone()), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl2.clone()), None, None, &InstallScope::full()).unwrap();
         assert!(
             InstalledState::load(&dir).unwrap().winmm_orig_created,
             "the lineage flag must survive an update"
@@ -699,7 +751,7 @@ mod tests {
         let dir = tempdir("winmm-remove");
         let (m, assets) = basic_release();
         let dl = arc(Fake::new("v1.0.0", &m, assets));
-        install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
 
         std::fs::write(dir.join(WINMM_ORIG), b"SYSTEM WINMM").unwrap();
         let mut st = InstalledState::load(&dir).unwrap();
@@ -716,7 +768,7 @@ mod tests {
         })
         .to_string();
         let dl2 = arc(Fake::new("v1.0.1", &m2, vec![("winmm.dll", b"dll"), ("a.vpk", b"vpk")]));
-        let r = install(&settings(&dir), &mod_wire(dl2.clone()), None, None, None).unwrap();
+        let r = install(&settings(&dir), &mod_wire(dl2.clone()), None, None, &InstallScope::full()).unwrap();
 
         assert!(r.removed.contains(&WINMM_ORIG.to_string()), "the removal ran: {:?}", r.removed);
         assert!(!dir.join(WINMM_ORIG).exists(), "and the file is gone");
@@ -815,13 +867,13 @@ mod tests {
 
         let (m, assets) = basic_release();
         let failing = arc(FailA { inner: Fake::new("v1.0.0", &m, assets.clone()) });
-        assert!(install(&settings(&dir), &mod_wire(failing), None, None, None).is_err());
+        assert!(install(&settings(&dir), &mod_wire(failing), None, None, &InstallScope::full()).is_err());
         assert!(!dir.join(PLACED_MARKER).exists());
         assert!(dir.join(CACHE_DIR).join(format!("{}.part", sha(b"vpk"))).exists());
         assert_eq!(std::fs::read(dir.join("game/dota/a.vpk")).unwrap(), b"STOCK ORIGINAL");
 
         let ok = arc(Fake::new("v1.0.0", &m, assets));
-        install(&settings(&dir), &mod_wire(ok), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(ok), None, None, &InstallScope::full()).unwrap();
         assert_eq!(std::fs::read(dir.join("game/dota/a.vpk")).unwrap(), b"vpk");
         assert_eq!(
             std::fs::read(dir.join(VANILLA_DIR).join("game/dota/a.vpk")).unwrap(),
@@ -839,13 +891,7 @@ mod tests {
     fn a_lost_state_file_does_not_turn_our_own_file_into_a_vanilla_original() {
         let dir = tempdir("lost-state");
         let (m1, assets1) = basic_release();
-        install(
-            &settings(&dir),
-            &mod_wire(arc(Fake::new("v1.0.0", &m1, assets1))),
-            None,
-            None,
-            None,
-        )
+        install(&settings(&dir), &mod_wire(arc(Fake::new("v1.0.0", &m1, assets1))), None, None, &InstallScope::full())
         .unwrap();
         std::fs::remove_file(InstalledState::path(&dir)).unwrap();
 
@@ -858,7 +904,7 @@ mod tests {
         })
         .to_string();
         let dl2 = arc(Fake::new("v2.0.0", &m2, vec![("winmm.dll", b"dll2"), ("a.vpk", b"vpk")]));
-        install(&settings(&dir), &mod_wire(dl2.clone()), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl2.clone()), None, None, &InstallScope::full()).unwrap();
 
         assert!(
             !dir.join(VANILLA_DIR).join("game/bin/win64/winmm.dll").exists(),
@@ -877,11 +923,11 @@ mod tests {
         let dir = tempdir("heal");
         let (m, assets) = basic_release();
         let dl = arc(Fake::new("v1.0.0", &m, assets));
-        install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
         std::fs::remove_file(InstalledState::path(&dir)).unwrap();
         assert!(InstalledState::load(&dir).is_none());
 
-        let r = install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+        let r = install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
         assert!(r.written.is_empty() && r.removed.is_empty());
         assert_eq!(r.up_to_date, 2);
         let st = InstalledState::load(&dir).unwrap();
@@ -906,11 +952,11 @@ mod tests {
 
         let mut s = settings(&dir);
         s.selections.insert("fx".into(), serde_json::json!(true));
-        install(&s, &mod_wire(dl.clone()), None, None, None).unwrap();
+        install(&s, &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
         assert!(dir.join("game/dota/fx.vpk").exists());
 
         s.selections.insert("fx".into(), serde_json::json!(false));
-        let r = install(&s, &mod_wire(dl.clone()), None, None, None).unwrap();
+        let r = install(&s, &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
         assert_eq!(r.removed, vec!["game/dota/fx.vpk".to_string()]);
         assert!(!dir.join("game/dota/fx.vpk").exists());
         let st = InstalledState::load(&dir).unwrap();
@@ -923,7 +969,7 @@ mod tests {
         let dir = tempdir("uninstall");
         let (m, assets) = basic_release();
         let dl = arc(Fake::new("v1.0.0", &m, assets));
-        install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
 
         let r = uninstall(&settings(&dir)).unwrap();
         assert_eq!(r.deleted.len(), 2);
@@ -943,7 +989,7 @@ mod tests {
 
         let (m, assets) = basic_release();
         let dl = arc(Fake::new("v1.0.0", &m, assets));
-        install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
 
         assert_eq!(std::fs::read(dir.join("game/dota/a.vpk")).unwrap(), b"vpk");
         assert_eq!(
@@ -968,7 +1014,7 @@ mod tests {
 
         let (m, assets) = basic_release();
         let dl = arc(Fake::new("v1.0.0", &m, assets));
-        install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
 
         let r = uninstall(&settings(&dir)).unwrap();
         assert!(r.deleted.iter().any(|d| d == "game/dota/a.vpk"));
@@ -989,7 +1035,7 @@ mod tests {
         .to_string();
         let dl = arc(Fake::new("v1.0.0", &m, vec![("a.vpk", b"vpk")]));
 
-        let r = install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+        let r = install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
         assert_eq!(r.removed, vec!["game/dota/stale.vpk".to_string()]);
         assert!(!dir.join("game/dota/stale.vpk").exists());
         assert_eq!(
@@ -1022,7 +1068,7 @@ mod tests {
         .to_string();
         let dl1 =
             arc(Fake::new("v1.0.0", &m1, vec![("a.vpk", b"vpk"), ("sound.vpk", b"PHOENIX")]));
-        install(&settings(&dir), &mod_wire(dl1.clone()), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl1.clone()), None, None, &InstallScope::full()).unwrap();
         assert_eq!(
             std::fs::read(dir.join(VANILLA_DIR).join("game/dota/sound.vpk")).unwrap(),
             b"STOCK"
@@ -1035,7 +1081,7 @@ mod tests {
         })
         .to_string();
         let dl2 = arc(Fake::new("v2.0.0", &m2, vec![("a.vpk", b"vpk")]));
-        let r = install(&settings(&dir), &mod_wire(dl2.clone()), None, None, None).unwrap();
+        let r = install(&settings(&dir), &mod_wire(dl2.clone()), None, None, &InstallScope::full()).unwrap();
         assert_eq!(r.removed, vec!["game/dota/sound.vpk".to_string()]);
         assert_eq!(std::fs::read(dir.join("game/dota/sound.vpk")).unwrap(), b"STOCK");
         let st = InstalledState::load(&dir).unwrap();
@@ -1045,7 +1091,7 @@ mod tests {
         let chk = engine::check(&settings(&dir), dl2.as_ref(), &rel).unwrap();
         assert_eq!(chk.changes(), 0, "restored original re-flagged: {:?}", chk.files);
 
-        install(&settings(&dir), &mod_wire(dl2.clone()), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl2.clone()), None, None, &InstallScope::full()).unwrap();
         assert_eq!(
             InstalledState::load(&dir).unwrap().restored,
             vec!["game/dota/sound.vpk".to_string()]
@@ -1081,15 +1127,15 @@ mod tests {
             &ship("1.0.0", true, false),
             vec![("a.vpk", b"vpk"), ("sound.vpk", b"PHOENIX")],
         ));
-        install(&settings(&dir), &mod_wire(dl1.clone()), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl1.clone()), None, None, &InstallScope::full()).unwrap();
         let dl2 = arc(Fake::new("v2", &ship("2.0.0", false, true), vec![("a.vpk", b"vpk")]));
-        install(&settings(&dir), &mod_wire(dl2.clone()), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl2.clone()), None, None, &InstallScope::full()).unwrap();
         let dl3 = arc(Fake::new(
             "v3",
             &ship("3.0.0", true, false),
             vec![("a.vpk", b"vpk"), ("sound.vpk", b"PHOENIX")],
         ));
-        install(&settings(&dir), &mod_wire(dl3.clone()), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl3.clone()), None, None, &InstallScope::full()).unwrap();
 
         let st = InstalledState::load(&dir).unwrap();
         assert!(st.restored.is_empty(), "a shipped dest must not stay recorded: {:?}", st.restored);
@@ -1105,7 +1151,7 @@ mod tests {
         let dir = tempdir("denied");
         let (m, assets) = basic_release();
         let dl = arc(Fake::new("v1.0.0", &m, assets));
-        install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
 
         let target = dir.join("game/bin/win64/winmm.dll");
         let mut perm = std::fs::metadata(&target).unwrap().permissions();
@@ -1118,7 +1164,7 @@ mod tests {
         })
         .to_string();
         let dl2 = arc(Fake::new("v1.0.1", &m2, vec![("winmm.dll", b"dll2")]));
-        let err = install(&settings(&dir), &mod_wire(dl2.clone()), None, None, None).unwrap_err();
+        let err = install(&settings(&dir), &mod_wire(dl2.clone()), None, None, &InstallScope::full()).unwrap_err();
         assert!(
             !err.chain().any(|c| c.downcast_ref::<engine::GameRunning>().is_some()),
             "a permissions problem must not be diagnosed as the game running: {err:#}"
@@ -1135,7 +1181,7 @@ mod tests {
         let dir = tempdir("locked");
         let (m, assets) = basic_release();
         let dl = arc(Fake::new("v1.0.0", &m, assets));
-        install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
 
         use std::os::windows::fs::OpenOptionsExt;
         let mut lock = std::fs::OpenOptions::new()
@@ -1153,7 +1199,7 @@ mod tests {
         })
         .to_string();
         let dl2 = arc(Fake::new("v1.0.1", &m2, vec![("winmm.dll", b"dll2"), ("a.vpk", b"vpk")]));
-        let err = install(&settings(&dir), &mod_wire(dl2.clone()), None, None, None).unwrap_err();
+        let err = install(&settings(&dir), &mod_wire(dl2.clone()), None, None, &InstallScope::full()).unwrap_err();
         assert!(
             err.chain().any(|c| c.downcast_ref::<engine::GameRunning>().is_some()),
             "expected GameRunning in the error chain, got: {err:#}"
@@ -1172,7 +1218,7 @@ mod tests {
         let dir = tempdir("uninstall-modified");
         let (m, assets) = basic_release();
         let dl = arc(Fake::new("v1.0.0", &m, assets));
-        install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
 
         let state = InstalledState::load(&dir).unwrap();
         let victim = state.files[0].dest.clone();
@@ -1196,17 +1242,17 @@ mod tests {
         let dir = tempdir("user-backup-no-poison");
         let (m, assets) = basic_release();
         let dl = arc(Fake::new("v1.0.0", &m, assets));
-        install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
 
         let dest = "game/dota/a.vpk";
         std::fs::write(dir.join(dest), b"USER EDIT 1").unwrap();
-        install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
 
         assert!(!dir.join(VANILLA_DIR).join(dest).exists());
         assert_eq!(std::fs::read(dir.join(USER_DIR).join(dest)).unwrap(), b"USER EDIT 1");
 
         std::fs::write(dir.join(dest), b"USER EDIT 2").unwrap();
-        install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
 
         assert!(!dir.join(VANILLA_DIR).join(dest).exists());
         assert_eq!(std::fs::read(dir.join(USER_DIR).join(dest)).unwrap(), b"USER EDIT 1");
@@ -1234,7 +1280,7 @@ mod tests {
             &m1,
             vec![("winmm.dll", b"dll1"), ("a.vpk", b"vpk1"), ("old.vpk", b"old1")],
         ));
-        install(&settings(&dir), &mod_wire(dl1), None, None, None).unwrap();
+        install(&settings(&dir), &mod_wire(dl1), None, None, &InstallScope::full()).unwrap();
 
         std::fs::write(dir.join("game/dota/a.vpk"), b"user-edit").unwrap();
 
@@ -1252,8 +1298,8 @@ mod tests {
             &m2,
             vec![("winmm.dll", b"dll2"), ("a.vpk", b"vpk2"), ("new.vpk", b"new2")],
         ));
-        let only: HashSet<String> = ["game/dota/a.vpk".to_string()].into_iter().collect();
-        let r = install(&settings(&dir), &mod_wire(dl2.clone()), None, None, Some(&only)).unwrap();
+        let only = InstallScope::Only(["game/dota/a.vpk".to_string()].into_iter().collect());
+        let r = install(&settings(&dir), &mod_wire(dl2.clone()), None, None, &only).unwrap();
         assert_eq!(r.written, vec!["game/dota/a.vpk".to_string()]);
         assert!(r.removed.is_empty());
 
@@ -1266,7 +1312,7 @@ mod tests {
         assert_eq!(by_dest.get("game/dota/old.vpk").copied(), Some(sha(b"old1").as_str()));
         assert!(!by_dest.contains_key("game/dota/new.vpk"));
 
-        let r2 = install(&settings(&dir), &mod_wire(dl2), None, None, Some(&only)).unwrap();
+        let r2 = install(&settings(&dir), &mod_wire(dl2), None, None, &only).unwrap();
         assert!(r2.written.is_empty() && r2.removed.is_empty());
         let st2 = InstalledState::load(&dir).unwrap();
         assert_eq!(st2.version, "1.0.0");
@@ -1275,6 +1321,77 @@ mod tests {
         assert_eq!(by_dest2.get("game/bin/win64/winmm.dll").copied(), Some(sha(b"dll1").as_str()));
         assert_eq!(by_dest2.get("game/dota/old.vpk").copied(), Some(sha(b"old1").as_str()));
         assert!(!by_dest2.contains_key("game/dota/new.vpk"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn full_update_with_overwrite_kept_bumps_version_drops_orphans_and_prunes_retired_pins() {
+        let dir = tempdir("full-update-overwrite-kept");
+        let m1 = serde_json::json!({
+            "version": "1.0.0",
+            "files": [
+                file_json("winmm.dll", "game/bin/win64/winmm.dll", b"dll1"),
+                file_json("keep.vpk", "game/dota/keep.vpk", b"keep1"),
+                file_json("take.vpk", "game/dota/take.vpk", b"take1"),
+                file_json("retired.vpk", "game/dota/retired.vpk", b"ret1"),
+            ]
+        })
+        .to_string();
+        let dl1 = arc(Fake::new(
+            "v1.0.0",
+            &m1,
+            vec![
+                ("winmm.dll", b"dll1"),
+                ("keep.vpk", b"keep1"),
+                ("take.vpk", b"take1"),
+                ("retired.vpk", b"ret1"),
+            ],
+        ));
+        install(&settings(&dir), &mod_wire(dl1), None, None, &InstallScope::full()).unwrap();
+
+        std::fs::write(dir.join("game/dota/keep.vpk"), b"my-keep").unwrap();
+        std::fs::write(dir.join("game/dota/take.vpk"), b"my-take").unwrap();
+        std::fs::write(dir.join("game/dota/retired.vpk"), b"my-retired").unwrap();
+        let mut keep = crate::keep::KeepList::default();
+        keep.pin("game/dota/keep.vpk", &sha(b"my-keep"), Some(sha(b"keep1")));
+        keep.pin("game/dota/take.vpk", &sha(b"my-take"), Some(sha(b"take1")));
+        keep.pin("game/dota/retired.vpk", &sha(b"my-retired"), Some(sha(b"ret1")));
+        keep.save(&dir).unwrap();
+
+        let m2 = serde_json::json!({
+            "version": "2.0.0",
+            "files": [
+                file_json("winmm.dll", "game/bin/win64/winmm.dll", b"dll2"),
+                file_json("keep.vpk", "game/dota/keep.vpk", b"keep1"),
+                file_json("take.vpk", "game/dota/take.vpk", b"take1"),
+            ]
+        })
+        .to_string();
+        let dl2 = arc(Fake::new(
+            "v2.0.0",
+            &m2,
+            vec![("winmm.dll", b"dll2"), ("keep.vpk", b"keep1"), ("take.vpk", b"take1")],
+        ));
+        let scope = InstallScope::Full {
+            overwrite_kept: ["game/dota/take.vpk".to_string()].into_iter().collect(),
+        };
+        let r = install(&settings(&dir), &mod_wire(dl2), None, None, &scope).unwrap();
+        assert!(r.written.contains(&"game/bin/win64/winmm.dll".to_string()));
+        assert!(r.written.contains(&"game/dota/take.vpk".to_string()));
+        assert!(!r.written.contains(&"game/dota/keep.vpk".to_string()));
+
+        assert_eq!(std::fs::read(dir.join("game/dota/take.vpk")).unwrap(), b"take1");
+        assert_eq!(std::fs::read(dir.join("game/dota/keep.vpk")).unwrap(), b"my-keep");
+        assert_eq!(std::fs::read(dir.join("game/dota/retired.vpk")).unwrap(), b"my-retired");
+
+        let st = InstalledState::load(&dir).unwrap();
+        assert_eq!(st.version, "2.0.0");
+        assert!(!st.files.iter().any(|f| f.dest == "game/dota/retired.vpk"));
+
+        let pins = crate::keep::KeepList::load(&dir);
+        assert!(pins.files.contains_key("game/dota/keep.vpk"));
+        assert!(!pins.files.contains_key("game/dota/take.vpk"));
+        assert!(!pins.files.contains_key("game/dota/retired.vpk"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

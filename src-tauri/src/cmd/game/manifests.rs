@@ -39,15 +39,11 @@ pub(super) fn shim_claimed_dests(
     state: &AppState,
     settings: &Settings,
     game_dir: &Path,
-) -> HashSet<String> {
-    let mut dests = HashSet::new();
-    if let Ok(manifest) = shim_manifest(state, settings) {
-        dests.extend(engine::resolve(&manifest, &settings.selections).into_iter().map(|f| f.dest));
-    }
-    if let Some(s) = crate::state::InstalledState::load(game_dir) {
-        dests.extend(s.files.into_iter().map(|f| f.dest));
-    }
-    dests
+) -> anyhow::Result<HashSet<String>> {
+    let manifest = shim_manifest(state, settings)?;
+    let resolved = engine::resolve(&manifest, &settings.selections);
+    let prev = crate::state::InstalledState::load(game_dir);
+    Ok(engine::claimed_dests(game_dir, &resolved, prev.as_ref(), &manifest.remove))
 }
 
 pub(super) fn game_manifest(settings: &Settings) -> anyhow::Result<Manifest> {

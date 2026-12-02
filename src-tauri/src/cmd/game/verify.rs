@@ -103,19 +103,36 @@ fn append_extras(
     Ok(extras_end == install::ExtrasEnd::Capped)
 }
 
+fn prune_unowned_pins(dir: &Path, base_manifest: &Manifest, shim_dests: &HashSet<String>) {
+    let mut owned: HashSet<String> = shim_dests.iter().map(|s| s.to_ascii_lowercase()).collect();
+    if base_manifest.options.is_empty() {
+        owned.extend(base_manifest.files.iter().map(|f| f.dest.to_ascii_lowercase()));
+    } else {
+        owned.extend(
+            engine::resolve(base_manifest, &Default::default())
+                .into_iter()
+                .map(|f| f.dest.to_ascii_lowercase()),
+        );
+    }
+    let _ = crate::keep::prune_unowned(dir, &owned);
+}
+
 #[tauri::command]
 pub async fn game_delete_extras(
     state: tauri::State<'_, Arc<AppState>>,
     paths: Vec<String>,
-) -> Result<u32, CmdError> {
+) -> Result<Vec<String>, CmdError> {
     let st = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _op = st.begin_op("delete extras")?;
         let settings = Settings::load();
         let dir = settings.resolve_game_dir().map_err(CmdError::from)?;
         let manifest = game_manifest(&settings).map_err(CmdError::from)?;
-        let claimed = shim_claimed_dests(&st, &settings, &dir);
-        install::delete_extras(&dir, &manifest, &claimed, &paths).map_err(CmdError::from)
+        let claimed = shim_claimed_dests(&st, &settings, &dir).map_err(CmdError::from)?;
+        let deleted =
+            install::delete_extras(&dir, &manifest, &claimed, &paths).map_err(CmdError::from)?;
+        let _ = crate::keep::unpin_paths(&dir, &deleted);
+        Ok(deleted)
     })
     .await
     .map_err(CmdError::task)?
@@ -178,6 +195,10 @@ pub async fn your_files(
                 None => HashSet::new(),
             },
         };
+
+        if !phoenix_unknown {
+            prune_unowned_pins(&pf.dir, &pf.manifest, &shim_dests);
+        }
 
         let pinned: HashSet<String> = crate::keep::KeepList::load(&pf.dir)
             .files
@@ -249,6 +270,10 @@ pub async fn game_verify(
             files.extend(shim_files);
         } else if let Some(s) = crate::state::InstalledState::load(&pf.dir) {
             claimed.extend(s.files.into_iter().map(|f| f.dest));
+        }
+
+        if !phoenix_unknown {
+            prune_unowned_pins(&pf.dir, &pf.manifest, &claimed);
         }
 
         let extras_truncated =

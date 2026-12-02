@@ -256,16 +256,55 @@ fn remove_file_clearing_readonly(target: &Path, md: &std::fs::Metadata) -> Resul
     }
 }
 
+fn remove_dir_clearing_readonly(target: &Path) -> Result<()> {
+    match std::fs::remove_dir_all(target) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            let mut stack = vec![target.to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+                for e in rd.flatten() {
+                    let p = e.path();
+                    let Ok(md) = std::fs::symlink_metadata(&p) else { continue };
+                    if is_reparse_or_symlink(&md) {
+                        continue;
+                    }
+                    if md.permissions().readonly() {
+                        let mut perm = md.permissions();
+                        #[allow(clippy::permissions_set_readonly_false)]
+                        perm.set_readonly(false);
+                        let _ = std::fs::set_permissions(&p, perm);
+                    }
+                    if md.is_dir() {
+                        stack.push(p);
+                    }
+                }
+            }
+            if let Ok(md) = std::fs::symlink_metadata(target) {
+                if md.permissions().readonly() {
+                    let mut perm = md.permissions();
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    perm.set_readonly(false);
+                    let _ = std::fs::set_permissions(target, perm);
+                }
+            }
+            std::fs::remove_dir_all(target)
+                .with_context(|| format!("removing {}", target.display()))
+        }
+        Err(err) => Err(err).with_context(|| format!("removing {}", target.display())),
+    }
+}
+
 pub fn delete_extras(
     game_dir: &Path,
     manifest: &Manifest,
     claimed: &HashSet<String>,
     paths: &[String],
-) -> Result<u32> {
+) -> Result<Vec<String>> {
     let (extras, _) = scan_extras(game_dir, manifest, claimed, None);
     let mut legal: HashMap<String, &ExtraEntry> =
         extras.iter().map(|e| (e.path.to_ascii_lowercase(), e)).collect();
-    let mut removed = 0;
+    let mut removed = Vec::new();
     for p in paths {
         let Some(e) = legal.remove(&p.to_ascii_lowercase()) else { continue };
         let target = game_dir.join(&e.path);
@@ -275,12 +314,11 @@ pub fn delete_extras(
             bail!("{p} is a link, not a file — refusing to follow it");
         }
         if e.files > 0 {
-            std::fs::remove_dir_all(&target)
-                .with_context(|| format!("removing {}", target.display()))?;
+            remove_dir_clearing_readonly(&target)?;
         } else {
             remove_file_clearing_readonly(&target, &md)?;
         }
-        removed += 1;
+        removed.push(e.path.clone());
     }
     Ok(removed)
 }
@@ -345,8 +383,9 @@ mod tests {
         assert_eq!(extras.len(), 1, "got: {extras:?}");
         assert_eq!(extras[0].path, "Game/Dota/MyExtra.TXT");
 
-        let n = delete_extras(&dir, &manifest, &claimed, &["game/dota/myextra.txt".into()]).unwrap();
-        assert_eq!(n, 1);
+        let deleted =
+            delete_extras(&dir, &manifest, &claimed, &["game/dota/myextra.txt".into()]).unwrap();
+        assert_eq!(deleted, vec!["Game/Dota/MyExtra.TXT"]);
         assert!(!dir.join("Game/Dota/MyExtra.TXT").exists());
         assert!(dir.join("Game/Dota/A.VPK").exists());
         let _ = std::fs::remove_dir_all(&dir);
@@ -384,14 +423,14 @@ mod tests {
         assert_eq!(extras.len(), 1, "custom/ only had ignored files: {extras:?}");
         assert_eq!(extras[0].path, "game/dota/ReadOnly.txt");
 
-        let n = delete_extras(
+        let deleted = delete_extras(
             &dir,
             &manifest,
             &claimed,
             &["game/dota/readonly.txt".into(), "game/dota/ReadOnly.txt".into()],
         )
         .unwrap();
-        assert_eq!(n, 1);
+        assert_eq!(deleted, vec!["game/dota/ReadOnly.txt"]);
         assert!(!ro.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -414,6 +453,81 @@ mod tests {
         let mut budget = 100usize;
         let (_, _, end) = summarize_dir(&dir, "", &empty_ignore, &mut budget, Some(&cancel));
         assert_eq!(end, ExtrasEnd::Cancelled);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edited_orphan_in_state_is_deletable_and_readonly_extra_dir_clears() {
+        let dir = super::super::testutil::tempdir("extras-orphan-and-ro-dir");
+        let base_json = serde_json::json!({
+            "schema": 2,
+            "version": "1805",
+            "files": [
+                super::super::testutil::file_json("a.vpk", "game/dota/a.vpk", b"a"),
+            ]
+        })
+        .to_string();
+        let base_manifest = Manifest::parse(base_json.as_bytes()).unwrap();
+        let shim_json = serde_json::json!({
+            "version": "2.0.0",
+            "files": [
+                super::super::testutil::file_json("winmm.dll", "game/bin/win64/winmm.dll", b"dll"),
+            ]
+        })
+        .to_string();
+        let shim_manifest = Manifest::parse(shim_json.as_bytes()).unwrap();
+
+        std::fs::create_dir_all(dir.join("game/dota")).unwrap();
+        std::fs::create_dir_all(dir.join("game/bin/win64")).unwrap();
+        std::fs::create_dir_all(dir.join("game/dota_phoenix/ro_dir")).unwrap();
+        std::fs::write(dir.join("game/dota/a.vpk"), b"a").unwrap();
+        std::fs::write(dir.join("game/bin/win64/winmm.dll"), b"dll").unwrap();
+        std::fs::write(dir.join("game/dota/retired.cfg"), b"my edit").unwrap();
+        let ro_child = dir.join("game/dota_phoenix/ro_dir/locked.txt");
+        std::fs::write(&ro_child, b"ro").unwrap();
+        let mut perm = std::fs::metadata(&ro_child).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(&ro_child, perm).unwrap();
+
+        let prev = crate::state::InstalledState {
+            version: "1.0.0".into(),
+            files: vec![
+                crate::state::InstalledFile {
+                    dest: "game/bin/win64/winmm.dll".into(),
+                    sha256: super::super::testutil::sha(b"dll"),
+                },
+                crate::state::InstalledFile {
+                    dest: "game/dota/retired.cfg".into(),
+                    sha256: super::super::testutil::sha(b"old release"),
+                },
+            ],
+            winmm_orig_created: false,
+            restored: Vec::new(),
+        };
+
+        let resolved = crate::engine::resolve(&shim_manifest, &Default::default());
+        let claimed =
+            crate::engine::claimed_dests(&dir, &resolved, Some(&prev), &shim_manifest.remove);
+        let (extras, _) = scan_extras(&dir, &base_manifest, &claimed, None);
+        let paths: Vec<String> = extras.iter().map(|e| e.path.clone()).collect();
+        assert!(paths.contains(&"game/dota/retired.cfg".to_string()), "{paths:?}");
+        assert!(paths.contains(&"game/dota_phoenix".to_string()), "{paths:?}");
+
+        let deleted = delete_extras(
+            &dir,
+            &base_manifest,
+            &claimed,
+            &[
+                "game/dota/retired.cfg".into(),
+                "game/dota_phoenix".into(),
+                "game/bin/win64/winmm.dll".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(deleted, vec!["game/dota/retired.cfg", "game/dota_phoenix"]);
+        assert!(!dir.join("game/dota/retired.cfg").exists());
+        assert!(!dir.join("game/dota_phoenix").exists());
+        assert!(dir.join("game/bin/win64/winmm.dll").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

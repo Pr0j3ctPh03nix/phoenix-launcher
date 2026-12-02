@@ -93,6 +93,9 @@ impl KeepList {
 }
 
 pub fn unpin_all(game_dir: &Path, dests: &std::collections::HashSet<String>) -> Result<()> {
+    if dests.is_empty() {
+        return Ok(());
+    }
     let mut k = KeepList::load_or_quarantine(game_dir);
     let before = k.files.len();
     k.files.retain(|d, _| !dests.contains(d));
@@ -100,6 +103,51 @@ pub fn unpin_all(game_dir: &Path, dests: &std::collections::HashSet<String>) -> 
         k.save(game_dir)?;
     }
     Ok(())
+}
+
+pub fn unpin_paths(game_dir: &Path, paths: &[String]) -> Result<bool> {
+    if paths.is_empty() {
+        return Ok(false);
+    }
+    let mut k = KeepList::load_or_quarantine(game_dir);
+    let before = k.files.len();
+    if before == 0 {
+        return Ok(false);
+    }
+    let targets: Vec<(String, String)> = paths
+        .iter()
+        .map(|p| {
+            let lower = p.to_ascii_lowercase();
+            let prefix = format!("{lower}/");
+            (lower, prefix)
+        })
+        .collect();
+    k.files.retain(|d, _| {
+        let dl = d.to_ascii_lowercase();
+        !targets.iter().any(|(exact, prefix)| dl == *exact || dl.starts_with(prefix.as_str()))
+    });
+    if k.files.len() != before {
+        k.save(game_dir)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub fn prune_unowned(
+    game_dir: &Path,
+    owned_lower: &std::collections::HashSet<String>,
+) -> Result<bool> {
+    let mut k = KeepList::load_or_quarantine(game_dir);
+    let before = k.files.len();
+    if before == 0 {
+        return Ok(false);
+    }
+    k.files.retain(|d, _| owned_lower.contains(&d.to_ascii_lowercase()));
+    if k.files.len() != before {
+        k.save(game_dir)?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 pub fn pin_all(
@@ -194,5 +242,39 @@ mod tests {
         assert!(k.is_kept("legacy.vpk", "bb", None));
         assert!(k.is_kept("legacy.vpk", "bb", Some("theirs-v1")));
         assert!(!k.superseded("legacy.vpk", "bb", Some("theirs-v1")));
+    }
+
+    #[test]
+    fn unpin_paths_and_prune_unowned_clean_exact_dirs_and_stale_pins() {
+        let dir = tempdir("unpin-prune");
+        let mut k = KeepList::default();
+        k.pin("game/dota/retired.cfg", "aa", Some("t1".into()));
+        k.pin("game/dota_phoenix/old/sub.vpk", "bb", Some("t2".into()));
+        k.pin("game/dota_phoenix/old2/keep.vpk", "cc", Some("t3".into()));
+        k.pin("game/dota/vanilla.txt", "dd", Some("t4".into()));
+        k.save(&dir).unwrap();
+
+        let changed = unpin_paths(
+            &dir,
+            &["Game/Dota/Retired.CFG".into(), "game/dota_phoenix/old".into()],
+        )
+        .unwrap();
+        assert!(changed);
+        let after = KeepList::load(&dir);
+        assert!(!after.files.contains_key("game/dota/retired.cfg"));
+        assert!(!after.files.contains_key("game/dota_phoenix/old/sub.vpk"));
+        assert!(after.files.contains_key("game/dota_phoenix/old2/keep.vpk"));
+        assert!(after.files.contains_key("game/dota/vanilla.txt"));
+
+        let owned: std::collections::HashSet<String> =
+            ["game/dota/vanilla.txt".to_string()].into_iter().collect();
+        assert!(prune_unowned(&dir, &owned).unwrap());
+        let after = KeepList::load(&dir);
+        assert_eq!(after.files.len(), 1);
+        assert!(after.files.contains_key("game/dota/vanilla.txt"));
+
+        assert!(prune_unowned(&dir, &std::collections::HashSet::new()).unwrap());
+        assert!(!KeepList::path(&dir).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

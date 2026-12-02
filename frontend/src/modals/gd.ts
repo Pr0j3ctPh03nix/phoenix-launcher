@@ -576,7 +576,7 @@ export async function gdRun(): Promise<void> {
     }
     if (phx) {
       state.pendingNotice = notice;
-      void doApply(phx);
+      void doApply({ restore: phx });
     } else if (fromGv) {
       state.pendingNotice = notice;
       void doCheck();

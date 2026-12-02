@@ -184,6 +184,20 @@ fn plan_removals(
     out
 }
 
+pub fn claimed_dests(
+    game_dir: &Path,
+    resolved: &[FileEntry],
+    prev: Option<&InstalledState>,
+    remove: &[RemoveEntry],
+) -> HashSet<String> {
+    let prev_sha: HashMap<&str, &str> = prev
+        .map(|p| p.files.iter().map(|f| (f.dest.as_str(), f.sha256.as_str())).collect())
+        .unwrap_or_default();
+    let mut out: HashSet<String> = resolved.iter().map(|f| f.dest.clone()).collect();
+    out.extend(plan_removals(game_dir, resolved, prev, &prev_sha, remove).into_iter().map(|s| s.dest));
+    out
+}
+
 pub fn plan(
     game_dir: &Path,
     resolved: &[FileEntry],
@@ -218,6 +232,17 @@ pub fn evaluate(settings: &Settings, tag_name: &str, manifest: &Manifest) -> Res
     let prev = InstalledState::load(&game_dir);
     let keep = KeepList::load(&game_dir);
     let files = plan_with_keep(&game_dir, &resolved, prev.as_ref(), &manifest.remove, &keep);
+    let planned: HashSet<&str> = files.iter().map(|f| f.dest.as_str()).collect();
+    let disowned: HashSet<String> = prev
+        .as_ref()
+        .map(|p| {
+            p.files
+                .iter()
+                .filter(|f| !planned.contains(f.dest.as_str()))
+                .map(|f| f.dest.clone())
+                .collect()
+        })
+        .unwrap_or_default();
 
     Ok(CheckResult {
         tag: tag_name.to_string(),
@@ -230,6 +255,7 @@ pub fn evaluate(settings: &Settings, tag_name: &str, manifest: &Manifest) -> Res
         tree: manifest.tree.clone(),
         selections: effective_selections(manifest, &settings.selections),
         keep,
+        disowned,
     })
 }
 
@@ -485,6 +511,50 @@ mod tests {
         let st = statuses.iter().find(|s| &s.dest == dest).unwrap();
         assert_eq!(st.action, Action::Kept);
         assert!(!st.action.is_unattended(), "a pin is an instruction that outlasts one dialog");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claimed_dests_matches_plan_and_releases_edited_orphans() {
+        use sha2::Digest;
+        let dir = std::env::temp_dir().join("phoenix-engine-test-claimed");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("game/dota")).unwrap();
+        std::fs::write(dir.join("game/dota/clean_orphan.vpk"), b"orig").unwrap();
+        std::fs::write(dir.join("game/dota/edited_orphan.vpk"), b"my edit").unwrap();
+        std::fs::write(dir.join("game/dota/remove_me.vpk"), b"legacy").unwrap();
+
+        let m = manifest();
+        let resolved = resolve(&m, &BTreeMap::new());
+        let prev = InstalledState {
+            version: "0.9".into(),
+            files: vec![
+                InstalledFile {
+                    dest: "game/dota/clean_orphan.vpk".into(),
+                    sha256: hex::encode(sha2::Sha256::digest(b"orig")),
+                },
+                InstalledFile {
+                    dest: "game/dota/edited_orphan.vpk".into(),
+                    sha256: hex::encode(sha2::Sha256::digest(b"shipped")),
+                },
+                InstalledFile {
+                    dest: "game/dota/missing_orphan.vpk".into(),
+                    sha256: "aa".into(),
+                },
+            ],
+            winmm_orig_created: false,
+            restored: Vec::new(),
+        };
+        let remove = vec![RemoveEntry { dest: "game/dota/remove_me.vpk".into() }];
+
+        let planned: HashSet<String> =
+            plan(&dir, &resolved, Some(&prev), &remove).into_iter().map(|s| s.dest).collect();
+        let claimed = claimed_dests(&dir, &resolved, Some(&prev), &remove);
+        assert_eq!(claimed, planned);
+        assert!(claimed.contains("game/dota/clean_orphan.vpk"));
+        assert!(claimed.contains("game/dota/remove_me.vpk"));
+        assert!(!claimed.contains("game/dota/edited_orphan.vpk"));
+        assert!(!claimed.contains("game/dota/missing_orphan.vpk"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

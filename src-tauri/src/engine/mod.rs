@@ -10,7 +10,7 @@ pub use notes::{
     fetch_notes_history, launcher_notes_history, NotesCache, NotesEntry, NOTES_FILE_LAUNCHER,
     NOTES_FILE_SHIM,
 };
-pub use plan::{evaluate, plan, resolve};
+pub use plan::{claimed_dests, evaluate, plan, resolve};
 pub(crate) use types::version_lt;
 pub use types::{
     Action, Cancelled, CheckResult, FileStatus, GameRunning, OpProgress, Progress, MANIFEST_ASSET,

@@ -20,5 +20,5 @@ pub use paths::{
     game_started, path_usable, pending_base_bytes, require_usable, subdir_issue, target_of,
     BuildIdentity, SubdirIssue, UnusablePath, DISK_MARGIN, GAME_SUBDIR,
 };
-pub use shim::{install, uninstall};
+pub use shim::{install, uninstall, InstallScope};
 pub use warm::{cancel_warm, warm_cache_at, warm_epoch};

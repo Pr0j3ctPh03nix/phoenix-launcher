@@ -1,7 +1,6 @@
 //! Update lifecycle commands: check / replan / apply / uninstall. `apply` forwards the engine's
 //! progress ticks to the webview as the `op-progress` event.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::cmd::{emit_progress, lock, AppState, CachedManifest};
@@ -96,6 +95,7 @@ pub async fn apply(
     state: tauri::State<'_, Arc<AppState>>,
     tag: Option<String>,
     restore: Option<Vec<String>>,
+    overwrite: Option<Vec<String>>,
 ) -> Result<InstallView, CmdError> {
     let st = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -125,15 +125,13 @@ pub async fn apply(
             .map_err(CmdError::from)?;
         // the engine's progress ticks go straight to the webview
         let emit = emit_progress(&app);
-        // A selection restricts the run to named dests — the files view restoring Phoenix files
-        // the user changed. Without one this is the ordinary apply, which never touches a pinned
-        // dest; with one, naming a pinned dest IS the user taking the pin back, so it is dropped
-        // after the run rather than left to re-hide the file on the next check.
-        let only: Option<HashSet<String>> = restore.map(|v| v.into_iter().collect());
-        let report = install::install(&settings, &wire, Some(&emit), None, only.as_ref());
-        if let (Ok(_), Some(sel)) = (&report, &only) {
-            let _ = crate::keep::unpin_all(&game_dir, sel);
-        }
+        let scope = match restore {
+            Some(v) => install::InstallScope::Only(v.into_iter().collect()),
+            None => install::InstallScope::Full {
+                overwrite_kept: overwrite.unwrap_or_default().into_iter().collect(),
+            },
+        };
+        let report = install::install(&settings, &wire, Some(&emit), None, &scope);
         if let Ok(r) = &report {
             st.cache_and_warm_shim(&settings.source_repo, r.tag.clone(), r.manifest.clone(), wire);
         }

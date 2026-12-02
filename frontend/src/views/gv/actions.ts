@@ -1,5 +1,5 @@
 import type { GvFileEntry, GvPageKind } from "../../types";
-import { doApply, doCheck } from "../../actions/check";
+import { doApply, doCheck, doReplan } from "../../actions/check";
 import { fmtBytes, showView } from "../../dom";
 import { t } from "../../i18n/index";
 import { confirmDialog } from "../../modals/confirm";
@@ -96,7 +96,7 @@ export async function gvApply(): Promise<void> {
   }
   if (phx.length) {
     showView("main");
-    void doApply(phx);
+    void doApply({ restore: phx });
     return;
   }
   showView("main");
@@ -116,24 +116,33 @@ export async function gvDelete(): Promise<void> {
   });
   if (!ok) return;
 
-  await withGvWorking(t("gv.deleting", { n: paths.length }), async () => {
-    const n = await invokeCommand("game_delete_extras", { paths });
+  let deletedCount = 0;
+  const ran = await withGvWorking(t("gv.deleting", { n: paths.length }), async () => {
+    const deleted = await invokeCommand("game_delete_extras", { paths });
+    deletedCount = deleted.length;
     if (!gv.data) return;
-    const gone = new Set(paths);
-    gv.data.files = gv.data.files.filter((f) => !gone.has(f.path));
-    for (const p of gone) gv.sel.delete(p);
-    gv.root = gvBuild(gv.data.files);
-    if (gv.page == null || !gvPagesPresent().includes(gv.page)) {
-      gv.page = gvDefaultPage();
+    if (deleted.length > 0) {
+      const gone = new Set(deleted.map((p) => p.toLowerCase()));
+      gv.data.files = gv.data.files.filter((f) => !gone.has(f.lc));
+      for (const p of gv.sel) {
+        if (gone.has(p.toLowerCase())) gv.sel.delete(p);
+      }
+      gv.root = gvBuild(gv.data.files);
+      if (gv.page == null || !gvPagesPresent().includes(gv.page)) {
+        gv.page = gvDefaultPage();
+      }
+      renderGvTabs();
+      renderGvChrome();
+      gv.seen = new Set<GvPageKind>(gv.page ? [gv.page] : []);
+      gvCompute(gv.root);
+      gvAutoOpen();
+      gvRebuild(true);
     }
-    renderGvTabs();
-    renderGvChrome();
-    gv.seen = new Set<GvPageKind>(gv.page ? [gv.page] : []);
-    gvCompute(gv.root);
-    gvAutoOpen();
-    gvRebuild(true);
-    gvMsg(t("gv.deleted", { n }));
+    gvMsg(t("gv.deleted", { n: deleted.length }));
   });
+  if (ran && deletedCount > 0 && state.lastCheck && !state.lastCheck.local) {
+    void doReplan({ silentError: true });
+  }
 }
 
 export async function gvBack(): Promise<void> {
@@ -183,11 +192,11 @@ export async function gvUpdateApply(): Promise<void> {
     if (!keptOk) return;
   }
   showView("main");
-  const work = [...auto, ...gv.sel];
-  if (!work.length) {
+  const picked = [...gv.sel];
+  if (!auto.length && !picked.length && state.lastCheck?.installed) {
     if (keep.length) state.pendingNotice = t("gv.keptOnly", { n: keep.length });
     void doCheck();
     return;
   }
-  void doApply(work);
+  void doApply({ overwrite: picked });
 }

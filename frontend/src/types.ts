@@ -337,7 +337,14 @@ export interface TauriCommandMap {
   check: { args: undefined; result: CheckView };
   local_check: { args: undefined; result: CheckView };
   replan: { args: undefined; result: CheckView };
-  apply: { args: { tag: string | null; restore: Array<string> | null }; result: InstallView };
+  apply: {
+    args: {
+      tag: string | null;
+      restore: Array<string> | null;
+      overwrite?: Array<string> | null;
+    };
+    result: InstallView;
+  };
   uninstall: { args: undefined; result: UninstallView };
   game_target: { args: { base: string; sub: string | null }; result: GameTargetView };
   game_plan: { args: { target: string }; result: GamePlanView };
@@ -345,7 +352,7 @@ export interface TauriCommandMap {
   game_repair: { args: { restore: Array<string>; keep: Array<string> }; result: GameInstallView };
   game_verify: { args: undefined; result: GameVerifyView };
   your_files: { args: undefined; result: GameVerifyView };
-  game_delete_extras: { args: { paths: Array<string> }; result: number };
+  game_delete_extras: { args: { paths: Array<string> }; result: Array<string> };
   phoenix_keep: { args: { keep: Array<string> }; result: number };
   game_cancel: { args: undefined; result: void };
   move_source: { args: undefined; result: MoveSourceView };

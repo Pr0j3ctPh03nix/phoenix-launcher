@@ -104,8 +104,14 @@ pub async fn game_install(
         let settings = Settings::load();
         let shim = Wire::open(&settings, &settings.source_repo, Payload::Mod, None).and_then(
             |wire| {
-                install::install(&settings, &wire, Some(&emit), Some(&st.game_cancel), None)
-                    .map(|r| (wire, r))
+                install::install(
+                    &settings,
+                    &wire,
+                    Some(&emit),
+                    Some(&st.game_cancel),
+                    &install::InstallScope::full(),
+                )
+                .map(|r| (wire, r))
             },
         );
         let shim_version = match shim {

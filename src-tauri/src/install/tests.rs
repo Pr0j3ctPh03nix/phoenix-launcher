@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use super::base::install_base;
 use super::extras::{delete_extras, scan_extras, ExtrasEnd};
 use super::paths::{CACHE_DIR, WINMM_ORIG};
-use super::shim::install;
+use super::shim::{install, InstallScope};
 use super::testutil::{
     arc, base_fake, base_manifest, base_release, basic_release, bundled_json, file_json, game_wire,
     game_wire2, mod_wire, pack, settings, sha, tempdir, wire_over, Counting,
@@ -35,7 +35,7 @@ fn warm_cache_prefetches_unselected_assets() {
     .to_string();
     let dl = arc(Fake::new("v1.0.0", &m, vec![("a.vpk", b"vpk"), ("fx.vpk", b"fx")]));
     let s = settings(&dir);
-    let r = install(&s, &mod_wire(dl.clone()), None, None, None).unwrap();
+    let r = install(&s, &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
 
     assert!(!dir.join(CACHE_DIR).join(sha(b"fx")).exists());
     warm_cache(&s, &mod_wire(dl.clone()), &r.manifest);
@@ -48,7 +48,7 @@ fn a_warm_prunes_against_the_release_that_was_installed() {
     let dir = tempdir("warm-release");
     let (m, assets) = basic_release();
     let a = arc(Fake::new("v1.0.0", &m, assets));
-    let r = install(&settings(&dir), &mod_wire(a.clone()), None, None, None).unwrap();
+    let r = install(&settings(&dir), &mod_wire(a.clone()), None, None, &InstallScope::full()).unwrap();
     let installed = dir.join(CACHE_DIR).join(sha(b"vpk"));
     assert!(installed.exists(), "an install seeds the cache with what it wrote");
 
@@ -100,14 +100,14 @@ fn extras_report_unclaimed_files_and_summarize_unknown_trees() {
     let tree = extras.iter().find(|e| e.path == "game/dota/addons").unwrap();
     assert_eq!((tree.files, tree.size), (2, 3));
 
-    let n = delete_extras(
+    let deleted = delete_extras(
         &dir,
         &manifest,
         &claimed,
         &["game/dota/cfg/mymod.cfg".into(), "game/dota/pak01_dir.vpk".into()],
     )
     .unwrap();
-    assert_eq!(n, 1, "only the extra was legal");
+    assert_eq!(deleted, vec!["game/dota/cfg/mymod.cfg"], "only the extra was legal");
     assert!(!dir.join("game/dota/cfg/mymod.cfg").exists());
     assert!(dir.join("game/dota/pak01_dir.vpk").exists(), "a manifest file is unreachable");
     let _ = std::fs::remove_dir_all(&dir);
@@ -129,8 +129,8 @@ fn a_legacy_winmm_orig_is_an_extra_the_user_can_delete() {
     assert!(!paths.contains(&"game/bin/win64"), "not a summarized subtree: {paths:?}");
     assert!(!paths.contains(&"game/bin/win64/dota2.exe"));
 
-    let n = delete_extras(&dir, &manifest, &claimed, &[WINMM_ORIG.into()]).unwrap();
-    assert_eq!(n, 1);
+    let deleted = delete_extras(&dir, &manifest, &claimed, &[WINMM_ORIG.into()]).unwrap();
+    assert_eq!(deleted, vec![WINMM_ORIG]);
     assert!(!dir.join(WINMM_ORIG).exists());
     assert!(dir.join("game/bin/win64/dota2.exe").exists(), "the game is untouched");
     let _ = std::fs::remove_dir_all(&dir);
@@ -173,14 +173,14 @@ fn a_phoenix_only_directory_is_never_foreign() {
     }
     assert!(paths.contains(&"game/dota_phoenix/leftover.txt"), "{paths:?}");
 
-    let n = delete_extras(
+    let deleted = delete_extras(
         &dir,
         &manifest,
         &claimed,
         &["game/dota_phoenix".into(), "game/dota_phoenix/hud.vpk".into()],
     )
     .unwrap();
-    assert_eq!(n, 0, "neither the shim's tree nor its files are legal targets");
+    assert!(deleted.is_empty(), "neither the shim's tree nor its files are legal targets");
     assert!(dir.join("game/dota_phoenix/hud.vpk").exists());
     assert!(dir.join("game/bin/win64/winmm.dll").exists());
     let _ = std::fs::remove_dir_all(&dir);
@@ -196,7 +196,7 @@ fn a_full_length_part_is_discarded_instead_of_resumed_forever() {
     let part = cache.join(format!("{}.part", sha(b"dll")));
     std::fs::write(&part, b"XXX").unwrap();
 
-    let r = install(&settings(&dir), &mod_wire(dl.clone()), None, None, None);
+    let r = install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full());
     assert!(r.is_ok(), "install must recover from a full-length .part: {r:?}");
     assert_eq!(std::fs::read(dir.join("game/bin/win64/winmm.dll")).unwrap(), b"dll");
     let _ = std::fs::remove_dir_all(&dir);
@@ -213,7 +213,7 @@ fn corrupt_download_fails_and_touches_nothing() {
     .to_string();
     let dl = arc(Fake::new("v1.0.0", &m, vec![("a.vpk", b"vpk")]));
 
-    assert!(install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).is_err());
+    assert!(install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).is_err());
     assert!(!dir.join("game/dota/a.vpk").exists());
     assert!(InstalledState::load(&dir).is_none());
     let _ = std::fs::remove_dir_all(&dir);
@@ -234,7 +234,7 @@ fn many_files_install_through_the_worker_pool() {
         owned.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
     let dl = arc(Fake::new("v1.0.0", &m, assets));
 
-    let r = install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+    let r = install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
     assert_eq!(r.written.len(), 8);
     for n in names {
         assert_eq!(std::fs::read(dir.join(format!("game/dota/{n}.vpk"))).unwrap(), n.as_bytes());
@@ -295,11 +295,11 @@ fn an_interrupted_download_resumes_instead_of_restarting() {
         failed: false.into(),
     });
 
-    assert!(install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).is_err());
+    assert!(install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).is_err());
     assert!(!dir.join("game/dota/big.vpk").exists());
     assert!(dir.join(CACHE_DIR).join(format!("{}.part", sha(&big))).exists());
 
-    let r = install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+    let r = install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
     assert_eq!(r.written, vec!["game/dota/big.vpk".to_string()]);
     assert_eq!(std::fs::read(dir.join("game/dota/big.vpk")).unwrap(), big);
     let _ = std::fs::remove_dir_all(&dir);
@@ -366,7 +366,7 @@ fn a_stream_longer_than_its_signed_size_is_aborted_mid_transfer() {
         last_written: 0.into(),
     });
 
-    let e = install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap_err();
+    let e = install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap_err();
     let msg = format!("{e:#}");
     assert!(msg.contains("more than the signed"), "expected the size-cap refusal, got: {msg}");
     assert!(!msg.contains("aborted"), "must not read as an ordinary cancel: {msg}");
@@ -449,9 +449,9 @@ fn a_resumed_transfer_that_completes_exactly_at_the_signed_size_is_not_capped() 
         failed: false.into(),
     });
 
-    assert!(install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).is_err());
+    assert!(install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).is_err());
     assert!(!dir.join("game/dota/a.vpk").exists());
-    let r = install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+    let r = install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
     assert_eq!(r.written, vec!["game/dota/a.vpk".to_string()]);
     assert_eq!(std::fs::read(dir.join("game/dota/a.vpk")).unwrap(), content);
     assert_eq!(
@@ -517,7 +517,7 @@ fn a_transient_500_is_retried_until_it_passes() {
         kind: Some(NetKind::Status(500)),
         calls: 0.into(),
     });
-    install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+    install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
     assert_eq!(dl.calls.load(Ordering::SeqCst), 3);
     assert_eq!(std::fs::read(dir.join("game/dota/a.vpk")).unwrap(), b"vpk");
     let _ = std::fs::remove_dir_all(&dir);
@@ -533,7 +533,7 @@ fn permanent_failures_and_aborts_are_not_retried() {
         kind: Some(NetKind::Status(404)),
         calls: 0.into(),
     });
-    assert!(install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).is_err());
+    assert!(install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).is_err());
     assert_eq!(dl.calls.load(Ordering::SeqCst), 1);
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -545,7 +545,7 @@ fn permanent_failures_and_aborts_are_not_retried() {
         kind: None,
         calls: 0.into(),
     });
-    assert!(install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).is_err());
+    assert!(install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).is_err());
     assert_eq!(dl.calls.load(Ordering::SeqCst), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -569,7 +569,7 @@ fn a_poisoned_part_is_discarded_and_the_download_restarts_clean() {
     std::fs::create_dir_all(&cache).unwrap();
     std::fs::write(cache.join(format!("{}.part", sha(&payload))), vec![0u8; 400]).unwrap();
 
-    install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+    install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
     assert_eq!(dl.calls.load(Ordering::SeqCst), 2, "one resumed attempt, one clean restart");
     assert_eq!(std::fs::read(dir.join("game/dota/big.vpk")).unwrap(), payload);
     let _ = std::fs::remove_dir_all(&dir);
@@ -586,7 +586,7 @@ fn a_source_that_verifies_wrong_from_zero_is_not_retried() {
 
     let dir = tempdir("bad-source");
     let dl = arc(Flaky { inner: bad(), fail: 0.into(), kind: None, calls: 0.into() });
-    let err = install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap_err();
+    let err = install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap_err();
     assert!(format!("{err:#}").contains("verification failed"), "got: {err:#}");
     assert_eq!(dl.calls.load(Ordering::SeqCst), 1, "nothing was resumed — one attempt settles it");
     let _ = std::fs::remove_dir_all(&dir);
@@ -596,7 +596,7 @@ fn a_source_that_verifies_wrong_from_zero_is_not_retried() {
     std::fs::create_dir_all(&cache).unwrap();
     std::fs::write(cache.join(format!("{}.part", sha(b"GOOD"))), b"XX").unwrap();
     let dl = arc(Flaky { inner: bad(), fail: 0.into(), kind: None, calls: 0.into() });
-    let err = install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap_err();
+    let err = install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap_err();
     assert!(format!("{err:#}").contains("verification failed"), "got: {err:#}");
     assert_eq!(dl.calls.load(Ordering::SeqCst), 2, "the restart is spent once, not looped");
     let _ = std::fs::remove_dir_all(&dir);
@@ -635,7 +635,7 @@ fn bundled_files_install_and_the_packed_asset_is_reclaimed() {
     .to_string();
     let dl = arc(Fake::new("v1.0.0", &m, vec![("a.vpk", b"raw"), ("b0.phxb", &packed)]));
 
-    let r = install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+    let r = install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
     assert_eq!(r.written.len(), 7);
     assert_eq!(std::fs::read(dir.join("game/dota/a.vpk")).unwrap(), b"raw");
     assert_eq!(std::fs::read(dir.join("game/dota/x.txt")).unwrap(), x);
@@ -668,7 +668,7 @@ fn a_member_hash_mismatch_fails_loudly_and_is_never_retried() {
         calls: Mutex::new(Vec::new()),
     });
 
-    let e = install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap_err();
+    let e = install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap_err();
     assert!(format!("{e:#}").contains("broken release"), "got: {e:#}");
     assert_eq!(
         dl.calls.lock().unwrap().len(),
@@ -693,7 +693,7 @@ fn trailing_bytes_after_the_last_member_are_refused() {
     })
     .to_string();
     let dl = arc(Fake::new("v1.0.0", &m, vec![("b0.phxb", &packed)]));
-    let e = install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap_err();
+    let e = install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap_err();
     assert!(format!("{e:#}").contains("past its declared members"), "got: {e:#}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -714,7 +714,7 @@ fn a_bundle_whose_real_content_dwarfs_its_declared_size_is_refused_not_exhausted
     })
     .to_string();
     let dl = arc(Fake::new("v1.0.0", &m, vec![("b0.phxb", &packed)]));
-    let e = install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap_err();
+    let e = install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap_err();
     assert!(format!("{e:#}").contains("past its declared members"), "got: {e:#}");
     assert!(!dir.join("game/dota/a.txt").exists());
     let _ = std::fs::remove_dir_all(&dir);
@@ -740,11 +740,11 @@ fn an_interrupted_bundle_download_resumes_instead_of_restarting() {
         failed: false.into(),
     });
 
-    assert!(install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).is_err());
+    assert!(install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).is_err());
     assert!(!dir.join("game/dota/big.vpk").exists());
     assert!(dir.join(CACHE_DIR).join(format!("{psha}.part")).exists());
 
-    let r = install(&settings(&dir), &mod_wire(dl.clone()), None, None, None).unwrap();
+    let r = install(&settings(&dir), &mod_wire(dl.clone()), None, None, &InstallScope::full()).unwrap();
     assert_eq!(r.written, vec!["game/dota/big.vpk".to_string()]);
     assert_eq!(std::fs::read(dir.join("game/dota/big.vpk")).unwrap(), big);
     assert!(!dir.join(CACHE_DIR).join(&psha).exists());

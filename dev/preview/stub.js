@@ -203,7 +203,7 @@ const HANDLERS = {
   },
   game_cancel: () => null,
   game_repair: () => ({ gameVersion: "6.88f", written: 0, upToDate: 0, bytes: 0 }),
-  game_delete_extras: (a) => a.paths.length,
+  game_delete_extras: (a) => a.paths,
   phoenix_keep: (a) => a.keep.length,
 };
 

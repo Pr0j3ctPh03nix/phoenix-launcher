@@ -122,13 +122,14 @@ fn label_value(l: &Label) -> serde_json::Value {
 fn with_foreign_pins(
     game_dir: &Path,
     keep: &crate::keep::KeepList,
+    disowned: &HashSet<String>,
     mut files: Vec<FileView>,
 ) -> Vec<FileView> {
     let planned: HashSet<&str> = files.iter().map(|f| f.dest.as_str()).collect();
     let extra: Vec<FileView> = keep
         .files
         .keys()
-        .filter(|d| !planned.contains(d.as_str()))
+        .filter(|d| !planned.contains(d.as_str()) && !disowned.contains(d.as_str()))
         .filter(|d| game_dir.join(d).exists())
         .map(|dest| {
             let (local_size, mtime) = file_evidence(&game_dir.join(dest));
@@ -228,7 +229,7 @@ pub fn build_check_view(r: engine::CheckResult) -> CheckView {
             }
         })
         .collect();
-    let files = with_foreign_pins(&r.game_dir, &r.keep, files);
+    let files = with_foreign_pins(&r.game_dir, &r.keep, &r.disowned, files);
 
     let options = r
         .options
@@ -307,7 +308,7 @@ pub fn build_local_check_view(game_dir: &Path, st: &state::InstalledState) -> Ch
             }
         })
         .collect();
-    let files = with_foreign_pins(game_dir, &keep, files);
+    let files = with_foreign_pins(game_dir, &keep, &HashSet::new(), files);
     let changes = files.iter().filter(|f| f.status != "ok" && f.status != "kept").count() as u32;
     CheckView {
         tag: String::new(),
@@ -340,9 +341,14 @@ mod tests {
         let mut k = crate::keep::KeepList::default();
         k.pin("game/dota_phoenix/hud.vpk", "aa", None);
         k.pin("game/dota/resource/flash3/x.txt", "bb", None);
+        k.pin("game/dota/retired.cfg", "dd", None);
         k.pin("game/dota/gone.txt", "cc", None);
         k.save(&dir).unwrap();
-        for f in ["game/dota_phoenix/hud.vpk", "game/dota/resource/flash3/x.txt"] {
+        for f in [
+            "game/dota_phoenix/hud.vpk",
+            "game/dota/resource/flash3/x.txt",
+            "game/dota/retired.cfg",
+        ] {
             let p = dir.join(f);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(&p, b"x").unwrap();
@@ -360,19 +366,32 @@ mod tests {
             yours: false,
             tree_group: false,
         }];
-        let out = with_foreign_pins(&dir, &crate::keep::KeepList::load(&dir), planned);
+        let disowned: HashSet<String> = ["game/dota/retired.cfg".to_string()].into_iter().collect();
+        let out = with_foreign_pins(
+            &dir,
+            &crate::keep::KeepList::load(&dir),
+            &disowned,
+            planned,
+        );
         assert_eq!(out.len(), 2, "the shim's own row is not duplicated");
         let mine: Vec<&FileView> = out.iter().filter(|f| f.yours).collect();
         assert_eq!(mine.len(), 1);
         assert_eq!(mine[0].dest, "game/dota/resource/flash3/x.txt");
         assert_eq!(mine[0].status, "kept");
         assert!(!mine[0].update_available);
+        assert!(!out.iter().any(|f| f.dest == "game/dota/retired.cfg"));
         assert!(!out.iter().any(|f| f.dest == "game/dota/gone.txt"));
 
         let empty = std::env::temp_dir().join("phoenix-views-no-pins");
         let _ = std::fs::remove_dir_all(&empty);
         std::fs::create_dir_all(&empty).unwrap();
-        assert!(with_foreign_pins(&empty, &crate::keep::KeepList::load(&empty), Vec::new()).is_empty());
+        assert!(with_foreign_pins(
+            &empty,
+            &crate::keep::KeepList::load(&empty),
+            &HashSet::new(),
+            Vec::new(),
+        )
+        .is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&empty);
