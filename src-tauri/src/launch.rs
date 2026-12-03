@@ -9,6 +9,38 @@ use std::path::{Path, PathBuf};
 
 use crate::fslock;
 
+const PREFER_SYSTEM32_IMAGES: u32 = 1 << 2;
+
+#[derive(Debug)]
+pub struct RestrictedProcess;
+
+impl std::fmt::Display for RestrictedProcess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "the launcher inherited PreferSystem32Images from its parent process — close the \
+             launcher and open it from File Explorer instead",
+        )
+    }
+}
+
+impl std::error::Error for RestrictedProcess {}
+
+pub fn prefer_system32_active() -> bool {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetProcessMitigationPolicy, ProcessImageLoadPolicy,
+    };
+    let mut flags: u32 = 0;
+    let ok = unsafe {
+        GetProcessMitigationPolicy(
+            GetCurrentProcess(),
+            ProcessImageLoadPolicy,
+            (&mut flags as *mut u32).cast(),
+            std::mem::size_of::<u32>(),
+        )
+    };
+    ok != 0 && (flags & PREFER_SYSTEM32_IMAGES) != 0
+}
+
 /// Always passed, before everything else. The `+convar` values are policy, not preference: the
 /// network rates are fixed at 60 because the Phoenix servers run at 60 ticks. They are
 /// additionally PINNED (see `PINNED_CONVARS`): autoexec.cfg wins over command-line `+` options,
@@ -215,6 +247,20 @@ pub fn args_for(renderer: &str, extra: &str, flags: &BTreeMap<String, bool>) -> 
     args
 }
 
+fn command_for(
+    exe: &Path,
+    win64: &Path,
+    renderer: &str,
+    extra: &str,
+    flags: &BTreeMap<String, bool>,
+) -> std::process::Command {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.current_dir(win64)
+        .env_remove("__COMPAT_LAYER")
+        .args(args_for(renderer, extra, flags));
+    cmd
+}
+
 /// Spawn `game/bin/win64/dota2.exe` with the arguments from `args_for`.
 pub fn launch(
     game_dir: &Path,
@@ -222,15 +268,17 @@ pub fn launch(
     extra: &str,
     flags: &BTreeMap<String, bool>,
 ) -> Result<()> {
+    if prefer_system32_active() {
+        return Err(RestrictedProcess.into());
+    }
     let win64 = game_dir.join("game").join("bin").join("win64");
     let exe = win64.join("dota2.exe");
     if !exe.exists() {
         bail!("dota2.exe not found at {}", exe.display());
     }
     enforce_pins(game_dir);
-    let mut cmd = std::process::Command::new(&exe);
-    cmd.current_dir(&win64).args(args_for(renderer, extra, flags));
-    cmd.spawn()
+    command_for(&exe, &win64, renderer, extra, flags)
+        .spawn()
         .map(|_| ())
         .with_context(|| format!("launching {}", exe.display()))
 }
@@ -238,6 +286,18 @@ pub fn launch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_command_strips_compat_layer() {
+        let none = BTreeMap::new();
+        let dir = Path::new(r"C:\game\game\bin\win64");
+        let exe = dir.join("dota2.exe");
+        let cmd = command_for(&exe, dir, "dx11", "", &none);
+        assert!(
+            cmd.get_envs().any(|(k, v)| k == "__COMPAT_LAYER" && v.is_none()),
+            "__COMPAT_LAYER must be stripped from the child environment"
+        );
+    }
 
     #[test]
     fn args_are_base_then_renderer_then_extras() {

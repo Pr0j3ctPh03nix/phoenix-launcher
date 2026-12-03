@@ -19,6 +19,7 @@ export const EN = {
   "err.tooOldSchema": "This release uses update format {found}; this launcher reads up to {supported}. Update the launcher to keep installing updates.",
   "err.gameRunning": "Close Dota 2 and try again.",
   "err.badPath": "Dota 2 6.88 can't run from this folder: its path must use English letters only.",
+  "err.restrictedEnv": "The launcher was opened from a browser with a Windows restriction that blocks Dota 2 from loading its own files. Close the launcher and open it from File Explorer instead.",
   "status.launched": "Launched",
   "status.ingame": "In game",
   "detail.ingame": "Dota 2 is running.",

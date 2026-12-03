@@ -89,6 +89,7 @@ export function errText(e: unknown): string {
   if (e != null && typeof e === "object") {
     const obj = e as Record<string, unknown>;
     if (obj.kind === "badPath") return t("err.badPath");
+    if (obj.kind === "restrictedEnv") return t("err.restrictedEnv");
     if ("message" in obj) return String(obj.message);
   }
   return String(e);

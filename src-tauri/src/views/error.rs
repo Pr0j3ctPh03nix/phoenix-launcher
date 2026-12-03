@@ -48,6 +48,9 @@ fn wire_kind(e: &anyhow::Error) -> &'static str {
         if c.downcast_ref::<crate::install::UnusablePath>().is_some() {
             return "badPath";
         }
+        if c.downcast_ref::<crate::launch::RestrictedProcess>().is_some() {
+            return "restrictedEnv";
+        }
         if c.downcast_ref::<Cancelled>().is_some() {
             return "cancelled";
         }
@@ -105,5 +108,8 @@ mod tests {
 
         let other: CmdError = anyhow::Error::msg("disk on fire").into();
         assert!(other.schema.is_none());
+
+        let restricted: CmdError = anyhow::Error::new(crate::launch::RestrictedProcess).into();
+        assert_eq!(restricted.kind, "restrictedEnv");
     }
 }
